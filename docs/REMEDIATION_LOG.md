@@ -1,5 +1,13 @@
 # Remediation Log
 
+## Expose non-JSON course catalogue failures (2026-12-01)
+
+- Finding: The owner dashboard showed only a client-generated error ID when the catalogue endpoint returned a non-JSON response or followed a redirect, so an HTTP route failure and an expired session looked identical.
+- Change: Catalogue failures now show the HTTP status and response content type; redirects are identified as possible sign-in redirects. A server diagnostic ID is still preferred whenever the endpoint returns one.
+- Files touched: `templates/owner_dashboard.html`, `docs/REMEDIATION_LOG.md`.
+- Before/after evidence: Before, an invalid response body became `{}` and displayed the generic `CATALOGUE_REQUEST_FAILED`. After, the UI reports `CATALOGUE_HTTP_<status>` or `CATALOGUE_AUTH_REDIRECT` along with HTTP status and content type. `node --check`, `python3 -m compileall -q .`, `git diff --check`, and `manage.py check` pass. Deploy check reports the same 5 existing warnings.
+- Remaining risk: No live browser request was available in this environment, so the exact status and content type of the reported failure remain unobserved. The enhanced message will expose those values on the next retry.
+
 ## Complete owner dashboard course selection and tenant publication (2026-12-01)
 
 - Finding: The owner timetable card opened a separate manager interface, and the previous catalogue depended on browser-side workbook loading. Its failures appeared as generic “could not be loaded/downloaded” messages without a reliable server diagnostic ID. On public system routes, an existing public request tenant could also mask the owner tenant stored in the authenticated session, so owner session checks failed. Student reads could include timetable entries beyond the selected cohort.

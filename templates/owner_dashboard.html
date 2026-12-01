@@ -1223,12 +1223,16 @@ async function loadOwnerCourseCatalogue(query, initial){
       credentials: "same-origin", cache: "no-store", signal: controller.signal,
       headers: {"Accept":"application/json","X-Client-Request-ID":clientRequestId}
     });
-    var payload = await response.json().catch(function(){ return {}; });
+    var responseBody = await response.text();
+    var payload = {};
+    try { payload = JSON.parse(responseBody); } catch (_parseError) { payload = {}; }
     if (generation !== searchGeneration) return;
     if (!response.ok || !payload.success) {
       var failureId = payload.error_id || response.headers.get("X-Error-ID") || clientRequestId;
-      var code = payload.error_code || "CATALOGUE_REQUEST_FAILED";
-      courseStatusMessage((payload.error || "The course catalogue request failed.") + " (" + code + ") Error ID: " + failureId, "error");
+      var code = payload.error_code || (response.redirected ? "CATALOGUE_AUTH_REDIRECT" : "CATALOGUE_HTTP_" + response.status);
+      var diagnostic = "HTTP " + response.status + "; response " + (response.headers.get("Content-Type") || "type unavailable");
+      if (response.redirected) diagnostic += "; sign-in redirect detected";
+      courseStatusMessage((payload.error || "The course catalogue request failed. " + diagnostic + ".") + " (" + code + ") Error ID: " + failureId, "error");
       courseResults.replaceChildren();
       courseResults.setAttribute("aria-busy", "false");
       if (retryCatalogueButton) retryCatalogueButton.hidden = false;
