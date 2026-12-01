@@ -44,7 +44,7 @@ from .models import (
     UserGroup,
     UserGroupMember,
 )
-from .permissions import is_public_founder_staff_request
+from .permissions import is_platform_admin_request, is_public_founder_staff_request
 from .student_workbooks import StudentWorkbookError, prepare_student_workbook
 from customers.models import (
     CRTenant,
@@ -683,8 +683,7 @@ def timetable(request, *args, **kwargs):
     demo_mode = is_public_system and request.GET.get('demo') == '1'
     can_manage = False
     if is_real_tenant:
-        from service.views import _has_owner_admin_access
-        can_manage = _has_owner_admin_access(request, tenant)
+        can_manage = is_platform_admin_request(request)
     elif demo_mode:
         can_manage = is_public_founder_staff_request(request)
     owner_setup_mode = bool(can_manage and is_real_tenant and _tenant_timetable_requires_setup(tenant))
@@ -1396,7 +1395,7 @@ def _validate_student_timetable_workbook(upload, selected_sheet_name):
 
 @require_http_methods(['GET', 'PUT'])
 def api_timetable_state(request, *args, **kwargs):
-    """Read the current tenant timetable; only its owner can save changes."""
+    """Serve reader state and reserve the legacy timetable editor for platform staff."""
     tenant = getattr(request, 'tenant', None)
     if request.method == 'GET':
         source_data = None
@@ -1433,15 +1432,13 @@ def api_timetable_state(request, *args, **kwargs):
         is_real_tenant = bool(tenant and getattr(tenant, 'schema_name', None) not in {None, '', 'public'})
         state_row = TenantTimetableState.objects.filter(pk=1).first() if is_real_tenant else None
         state_data = state_row.state if state_row and isinstance(state_row.state, dict) else None
-        if is_real_tenant:
-            from service.views import _has_owner_admin_access
-            owner_access = _has_owner_admin_access(request, tenant)
-        else:
-            owner_access = False
+        # Owner sessions use the course catalogue publication API. Only Django
+        # authenticated platform staff can enter the legacy timetable manager.
+        owner_access = is_real_tenant and is_platform_admin_request(request)
         if request.GET.get('owner_check') == '1' and is_real_tenant and not owner_access:
             return _timetable_diagnostic_response(
                 request, 'owner_timetable_access', 'OWNER_PERMISSION_DENIED',
-                'Your owner session could not be verified for this tenant. Sign in as the tenant owner and retry.',
+                'Platform administrator authentication is required for timetable management.',
                 403,
             )
         state_matches_source = bool(
@@ -1455,9 +1452,13 @@ def api_timetable_state(request, *args, **kwargs):
             and state_data['schedules']
         )
         response_source = source_data
+        tenant_owner_access = False
+        if is_real_tenant and not owner_access:
+            from service.views import _has_owner_admin_access
+            tenant_owner_access = _has_owner_admin_access(request, tenant)
         timetable_status = 'available'
         response_data = state_data
-        if owner_access and source_data:
+        if (owner_access or tenant_owner_access) and source_data:
             response_source = {
                 **source_data,
                 'url': f"{_tenant_base_path(request)}/api/timetable/source-file/",
@@ -1523,11 +1524,13 @@ def api_timetable_state(request, *args, **kwargs):
             response['X-Error-ID'] = source_lookup_diagnostic['error_id']
         return response
 
-    if not tenant or getattr(tenant, 'schema_name', None) == 'public':
+    if not tenant or getattr(tenant, 'schema_name', None) in {None, '', 'public'}:
         return JsonResponse({'success': False, 'error': 'A tenant workspace is required'}, status=400)
-    from service.views import _has_owner_admin_access
-    if not _has_owner_admin_access(request, tenant):
-        return _tenant_owner_session_error(request)
+    if not is_platform_admin_request(request):
+        return JsonResponse({
+            'success': False,
+            'error': 'Platform administrator authentication is required to edit the timetable.',
+        }, status=403)
     try:
         with schema_context('public'):
             current_source = _founder_timetable_source_payload()

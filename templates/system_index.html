@@ -13278,8 +13278,13 @@ function activateIntegratedTimetable(returnToAdmin = false) {
 }
 
 async function openTimetableShortcut() {
-  if (IS_OWNER_TENANT_CONTEXT && await hasOwnerAdminSession()) {
-    await openScheduleManagement();
+  if (IS_OWNER_TENANT_CONTEXT) {
+    if (CAN_MANAGE) {
+      await openScheduleManagement();
+      return;
+    }
+    activateIntegratedTimetable(false);
+    if (window.UniCotTimetable) await window.UniCotTimetable.setManagementAccess(false);
     return;
   }
   activateIntegratedTimetable(false);
@@ -13287,7 +13292,12 @@ async function openTimetableShortcut() {
 }
 
 async function openScheduleManagement() {
-  if (!(await ensureOwnerAdminSectionAccess('Schedule and Venue Management'))) return;
+  if (IS_OWNER_TENANT_CONTEXT && !CAN_MANAGE) {
+    activateIntegratedTimetable(false);
+    if (window.UniCotTimetable) await window.UniCotTimetable.setManagementAccess(false);
+    return;
+  }
+  if (!CAN_MANAGE && !(await ensureOwnerAdminSectionAccess('Schedule and Venue Management'))) return;
   document.getElementById('adminDashboard')?.classList.remove('active');
   activateIntegratedTimetable(true);
   const permissionNotice = document.getElementById('timetablePermissionNotice');

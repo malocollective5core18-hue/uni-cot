@@ -1,5 +1,15 @@
 # Remediation Log
 
+## Separate tenant owner and platform administrator timetable access (2026-12-02)
+
+- Finding: The tenant timetable page and integrated system shell used `_has_owner_admin_access()` to set `can_manage_timetable`, so a normal `service_user` owner session was treated as platform timetable administrator access. The legacy state API also allowed that owner session to use full schedule editing. The founder exam-source API raised `TypeError` on tenant-prefixed routes before its staff authorization check because it did not accept the route arguments.
+- Change: Added `is_platform_admin_request()` based on the existing Django-authenticated, active staff account. Tenant manager rendering, `owner_check=1`, and legacy timetable state writes now require that authorization. Public demo management remains restricted by the existing public-schema staff check. Owner timetable reads use the reader view and selected-cohort filtering; owners retain their authorized workbook link, dashboard catalogue, and dedicated course configuration/publishing API. Updated integrated timetable navigation to follow the server decision. Founder exam-source views accept tenant route kwargs so their existing permission check returns 403 instead of crashing.
+- Files touched: `mysite/core/permissions.py`, `mysite/core/views.py`, `mysite/service/views.py`, `mysite/exams/views.py`, `templates/system_index.html`, `mysite/core/tests.py`, `docs/REMEDIATION_LOG.md`.
+- Before/after evidence: Added routed checks for owner dashboard/catalogue access, owner course publication success, reader rendering for owners/members/visitors, denial of owner legacy writes and founder APIs, cross-tenant owner isolation, and platform staff access after founder login. Focused timetable/admin tests pass 79/79; the full suite passes 275/275 against an isolated disposable PostgreSQL cluster. `compileall`, `manage.py check`, `makemigrations --check --dry-run` (no model changes), `node --check` for the changed timetable navigation, and `git diff --check` pass. `check --deploy` reports five existing local HTTPS/DEBUG warnings.
+- Remaining risk: Live production behavior was not tested or deployed. Platform administrator authorization continues to rely on the project's existing Django `is_staff` login policy; no database or production configuration was changed.
+
+
+
 ## Fix first timetable publication and local course search (2026-12-02)
 
 - Finding: `TenantTimetableState.revision` is a positive field defaulting to 1 in both the model and migration 0007, but the two save views explicitly created missing rows at revision 0. Catalogue and timetable-state reads also advertised revision 0 when no row existed. Production reported the stricter `revision >= 1` tenant-table constraint. Owner search sent every debounced query to the catalogue endpoint despite receiving grouped cohort suggestions in its initial response, and had no visible search spinner.

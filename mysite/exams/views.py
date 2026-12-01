@@ -166,7 +166,7 @@ def _delete_source(source_type):
 
 
 @require_http_methods(['GET', 'POST', 'DELETE'])
-def api_founder_exam_timetable_source(request, exam_type):
+def api_founder_exam_timetable_source(request, exam_type, *args, **kwargs):
     if exam_type not in EXAM_TYPES:
         return JsonResponse({'success': False, 'error': 'Unknown examination timetable type.'}, status=404)
     if not is_public_founder_staff_request(request):
