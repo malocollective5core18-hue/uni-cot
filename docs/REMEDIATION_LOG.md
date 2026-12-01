@@ -1,5 +1,13 @@
 # Remediation Log
 
+## Fix tenant-prefixed timetable configuration saves (2026-12-02)
+
+- Finding: Django passes `tenant_slug`, `tenant_id`, and `tenant_key` from the tenant-prefixed URL to the view. The catalogue view accepts and validates these arguments, but the configuration save view accepted only `request`, so tenant-prefixed saves could fail during view dispatch before owner authorization or configuration validation.
+- Change: The configuration view accepts the optional tenant route arguments and validates any supplied values against the non-public tenant resolved on `request.tenant`. A mismatch returns a JSON 404 before authorization; owner authorization, CSRF middleware, transaction/revision/source checks, and tenant schema selection remain in the existing save flow. Shared the route-identity helper with the catalogue view. Added resolved-route tests for matching prefixed requests, unprefixed compatibility, mismatch isolation, and a query-counted database-backed prefixed save regression.
+- Files touched: `mysite/core/views.py`, `mysite/core/tests.py`, `docs/REMEDIATION_LOG.md`.
+- Before/after evidence: Before, `api_owner_timetable_configuration(request)` rejected Django's three URL keyword arguments. After, 27 database-free `OwnerCourseCatalogueEndpointFailureTests` pass, including matching/mismatched tenant URL dispatch and existing catalogue behavior. `compileall`, `manage.py check`, `makemigrations --check --dry-run`, and `git diff --check` pass. `check --deploy` exits successfully with five existing local DEBUG/HTTPS warnings. The two database-backed save tests could not start because PostgreSQL at `127.0.0.1:5432` is unavailable; migration history could not be checked against a live test database.
+- Remaining risk: Database-backed successful publication, revision/source protection, actual middleware-to-view request handling, and live tenant behavior remain unverified in this environment. No production service or data was accessed.
+
 ## Group owner timetable suggestions by course cohort (2026-12-02)
 
 - Finding: The search API returns one row for each module in a cohort, so the owner dashboard repeated the same course name for every matching subject. Picking a row published only that one module's schedule, rather than the complete timetable represented by the course name.

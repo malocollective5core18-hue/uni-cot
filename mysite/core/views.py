@@ -927,6 +927,23 @@ def _normalized_timetable_identity(value):
     return re.sub(r'\s+', ' ', str(value or '')).strip().casefold()
 
 
+def _timetable_route_matches_request(request, tenant_slug, tenant_id, tenant_key):
+    """Validate tenant URL identity against middleware's resolved tenant."""
+    has_tenant_route_parameters = any(
+        value is not None for value in (tenant_slug, tenant_id, tenant_key)
+    )
+    if not has_tenant_route_parameters:
+        return True
+    tenant = getattr(request, 'tenant', None)
+    return bool(
+        tenant
+        and getattr(tenant, 'schema_name', None) not in {None, '', 'public'}
+        and str(tenant_slug or '') == str(getattr(tenant, 'subdomain', ''))
+        and str(tenant_id or '') == str(getattr(tenant, 'id', ''))
+        and str(tenant_key or '') == str(getattr(tenant, 'tenant_key', ''))
+    )
+
+
 @require_http_methods(['GET'])
 def api_owner_timetable_catalogue(
     request,
@@ -935,28 +952,14 @@ def api_owner_timetable_catalogue(
     tenant_key=None,
 ):
     try:
-        has_tenant_route_parameters = (
-            tenant_slug is not None
-            or tenant_id is not None
-            or tenant_key is not None
-        )
-        if has_tenant_route_parameters:
-            tenant = getattr(request, 'tenant', None)
-            route_matches_tenant = bool(
-                tenant
-                and getattr(tenant, 'schema_name', None) not in {None, '', 'public'}
-                and str(tenant_slug or '') == str(getattr(tenant, 'subdomain', ''))
-                and str(tenant_id or '') == str(getattr(tenant, 'id', ''))
-                and str(tenant_key or '') == str(getattr(tenant, 'tenant_key', ''))
+        if not _timetable_route_matches_request(request, tenant_slug, tenant_id, tenant_key):
+            return _timetable_diagnostic_response(
+                request,
+                'course_catalogue',
+                'CATALOGUE_TENANT_MISMATCH',
+                'The requested tenant identity does not match the active tenant.',
+                404,
             )
-            if not route_matches_tenant:
-                return _timetable_diagnostic_response(
-                    request,
-                    'course_catalogue',
-                    'CATALOGUE_TENANT_MISMATCH',
-                    'The requested tenant identity does not match the active tenant.',
-                    404,
-                )
         return _api_owner_timetable_catalogue(request)
     except ProgrammingError as error:
         return _timetable_diagnostic_response(
@@ -1159,8 +1162,13 @@ def _api_owner_timetable_catalogue(request):
 
 
 @require_http_methods(['PUT'])
-def api_owner_timetable_configuration(request):
+def api_owner_timetable_configuration(request, tenant_slug=None, tenant_id=None, tenant_key=None):
     """Save and publish a validated cohort timetable, preserving legacy module requests."""
+    if not _timetable_route_matches_request(request, tenant_slug, tenant_id, tenant_key):
+        return _timetable_diagnostic_response(
+            request, 'save_and_publish', 'CONFIGURATION_TENANT_MISMATCH',
+            'The requested tenant identity does not match the active tenant.', 404,
+        )
     tenant = getattr(request, 'tenant', None)
     from service.views import _has_owner_admin_access
     if not tenant or getattr(tenant, 'schema_name', None) in {None, '', 'public'} or not _has_owner_admin_access(request, tenant):
