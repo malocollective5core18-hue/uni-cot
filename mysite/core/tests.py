@@ -741,13 +741,33 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
             rendered,
         )
 
-    def test_public_system_timetable_popup_opens_browser_local_demo(self):
+    def test_public_timetable_shortcut_uses_existing_page_without_iframe(self):
         source = (settings.BASE_DIR / 'templates' / 'system_index.html').read_text()
-        popup_start = source.index('id="publicTimetablePopup"')
-        popup_end = source.index('</div>\n{% endif %}', popup_start)
-        popup = source[popup_start:popup_end]
-        self.assertIn("{% url 'timetable' %}?demo=1", popup)
-        self.assertIn('{{ tenant_base_path }}/timetable/', popup)
+        self.assertNotIn('id="publicTimetablePopup"', source)
+        self.assertNotIn('<iframe', source[source.index('class="timetable-shortcut"'):source.index('<!-- Image Slider Container -->')])
+        self.assertIn("{% url 'timetable' %}?demo=1", source)
+        self.assertIn('target="_blank" rel="noopener noreferrer"', source)
+        self.assertIn('window.addEventListener(\'resize\', updateTimetableShortcutPosition)', source)
+        self.assertIn('position:sticky;top:calc(var(--system-header-height) + 8px)', source)
+        self.assertIn('header.getBoundingClientRect().height', source)
+
+        timetable = (settings.BASE_DIR / 'templates' / 'timetable.html').read_text()
+        self.assertIn("title.textContent = 'No Class Timetable Selected'", timetable)
+        self.assertIn("title.textContent = 'No Timetable Entries'", timetable)
+        self.assertIn("title.textContent = 'Unable to Load Timetable'", timetable)
+        self.assertIn('id="timetableRetryBtn"', timetable)
+
+    def test_dashboard_timetable_areas_explain_missing_source_and_cohort(self):
+        source = (settings.BASE_DIR / 'templates' / 'admin_only' / 'founder_SAAS_system_control.html').read_text()
+        owner = (settings.BASE_DIR / 'templates' / 'owner_dashboard.html').read_text()
+        self.assertIn('Timetable Source Not Uploaded', source)
+        self.assertIn("Upload the institution's teaching timetable", source)
+        self.assertIn('id="founderTimetableRetry"', source)
+        self.assertIn('Unable to update the timetable source:', source)
+        self.assertIn('Select Your Class Timetable', owner)
+        self.assertIn('No Timetable Entries Yet', owner)
+        self.assertIn('owner_timetable_cohort_selected', owner)
+        self.assertIn('owner_timetable_has_entries', owner)
 
     def test_manager_cohort_label_is_hidden_only_when_its_period_badge_is_rendered(self):
         response = views.timetable(RequestFactory().get('/timetable/?demo=1'))

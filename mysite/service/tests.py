@@ -134,7 +134,7 @@ class CrossDeviceLoginTests(CacheIsolationMixin, TestCase):
         self.assertLessEqual(len(queries), 5, queries.captured_queries)
 
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "Provider timetable not yet available")
+        self.assertContains(response, "Timetable Source Not Uploaded")
         self.assertContains(response, "/t/timetable-status/501/")
         self.assertContains(
             response,

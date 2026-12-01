@@ -1606,6 +1606,7 @@
         <strong id="timetableStatusTitle"></strong>
         <span id="timetableStatusMessage"></span>
         <a id="timetableOwnerLink" href="{% if tenant_base_path %}{{ tenant_base_path }}/service/welcome/{% else %}{% url 'service:welcome' %}{% endif %}" hidden>Open the owner portal</a>
+        <button type="button" class="btn btn-ghost" id="timetableRetryBtn" onclick="window.location.reload()" hidden>Retry</button>
       </div>
 
       <div class="table-scroll">
@@ -3408,6 +3409,7 @@
         const title = document.getElementById('timetableStatusTitle');
         const message = document.getElementById('timetableStatusMessage');
         const ownerLink = document.getElementById('timetableOwnerLink');
+        const retryButton = document.getElementById('timetableRetryBtn');
         const saveButton = document.getElementById('publishTimetableBtn');
         const venueButton = document.getElementById('openVenuePanelBtn');
         if (!notice || !tableScroll) return;
@@ -3432,9 +3434,20 @@
           tableScroll.hidden = true;
         } else if (REAL_TENANT && state.timetableStatus === 'unavailable') {
           showNotice = true;
-          title.textContent = 'Timetable temporarily unavailable';
-          message.textContent = 'We could not check the shared timetable right now. Please reload this page shortly.';
+          title.textContent = 'Unable to Load Timetable';
+          message.textContent = 'Something went wrong while retrieving the timetable. Please try again.';
           if (ownerLink) ownerLink.hidden = true;
+          tableScroll.hidden = true;
+          if (retryButton) retryButton.hidden = false;
+        } else if (REAL_TENANT && state.timetableStatus === 'published' && !String(state.cohort || '').trim()) {
+          showNotice = true;
+          title.textContent = 'No Class Timetable Selected';
+          message.textContent = 'Your timetable is available, but a class or cohort has not been selected yet.';
+          tableScroll.hidden = true;
+        } else if (REAL_TENANT && state.timetableStatus === 'published' && !getCohortSchedules().length) {
+          showNotice = true;
+          title.textContent = 'No Timetable Entries';
+          message.textContent = 'There are currently no scheduled lessons for this class.';
           tableScroll.hidden = true;
         } else {
           tableScroll.hidden = false;
@@ -3445,6 +3458,7 @@
           }
           if (ownerLink) ownerLink.hidden = true;
         }
+        if (state.timetableStatus !== 'unavailable' && retryButton) retryButton.hidden = true;
         notice.hidden = !showNotice;
         if (saveButton) saveButton.disabled = !(REAL_TENANT && CAN_MANAGE && OWNER_SETUP_MODE && state.timetableStatus !== 'not_provided' && state.schedules.length);
         if (venueButton) venueButton.disabled = REAL_TENANT && state.timetableStatus === 'not_provided';

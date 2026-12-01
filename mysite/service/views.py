@@ -715,6 +715,7 @@ def system_demo(request, *args, **kwargs):
 
     return render(request, 'system_index.html', {
         'tenant': tenant,
+        'is_tenant_system': bool(tenant and getattr(tenant, 'schema_name', None) not in {None, '', 'public'}),
         'tenant_base_path': _tenant_base_path(request=request, tenant=tenant),
         'system_program_name': system_program_name,
         'owner_analytics': analytics,
@@ -1077,14 +1078,25 @@ def owner_dashboard(request, *args, **kwargs):
         except (DatabaseError, OperationalError, ProgrammingError):
             timetable_status_checked = False
             logger.exception('Could not load the owner dashboard timetable status')
+    owner_timetable_data = tenant_timetable_state[0] if tenant_timetable_state and isinstance(tenant_timetable_state[0], dict) else {}
+    owner_timetable_cohort = str(owner_timetable_data.get('cohort') or '').strip()
+    owner_timetable_cohort_selected = bool(owner_timetable_cohort)
+    owner_timetable_schedules = owner_timetable_data.get('schedules')
+    owner_timetable_has_entries = bool(
+        isinstance(owner_timetable_schedules, list)
+        and any(
+            isinstance(schedule, dict)
+            and schedule.get('cohort') == owner_timetable_cohort
+            for schedule in owner_timetable_schedules
+        )
+    )
     timetable_published = bool(
         founder_timetable_version
         and tenant_timetable_state
         and tenant_timetable_state[1] == founder_timetable_version
-        and isinstance(tenant_timetable_state[0], dict)
-        and tenant_timetable_state[0].get('published', True)
-        and isinstance(tenant_timetable_state[0].get('schedules'), list)
-        and tenant_timetable_state[0]['schedules']
+        and owner_timetable_data.get('published', True)
+        and owner_timetable_cohort_selected
+        and owner_timetable_has_entries
     )
     timetable_management_url = (
         f"{_tenant_base_path(request=request, tenant=tenant)}/timetable/?manage=1"
@@ -1109,6 +1121,8 @@ def owner_dashboard(request, *args, **kwargs):
         'founder_timetable_available': bool(founder_timetable_version),
         'timetable_status_checked': timetable_status_checked,
         'owner_timetable_published': timetable_published,
+        'owner_timetable_cohort_selected': owner_timetable_cohort_selected,
+        'owner_timetable_has_entries': owner_timetable_has_entries,
         'timetable_management_url': timetable_management_url,
     })
 

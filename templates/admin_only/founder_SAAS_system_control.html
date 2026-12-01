@@ -1514,11 +1514,12 @@ body.fc-active {
 
         <section class="fc-priority-box" style="margin:22px 0" aria-labelledby="shared-timetable-title">
           <div class="fc-pbox-header"><span class="chip chip-warn">System information</span><span class="fc-pbox-title" id="shared-timetable-title">Shared timetable source</span></div>
-          <p class="fc-pstep-body" id="founderTimetableStatus">{% if founder_timetable_source %}Current file: {{ founder_timetable_source.filename }}{% else %}No shared Excel timetable has been uploaded yet.{% endif %}</p>
+          <p class="fc-pstep-body" id="founderTimetableStatus" role="status">{% if founder_timetable_source %}Current file: {{ founder_timetable_source.filename }}{% else %}<strong>Timetable Source Not Uploaded</strong><br>Upload the institution's teaching timetable to make it available to the relevant classes.{% endif %}</p>
           <div class="fc-btn-row" style="margin-top:14px;align-items:center">
             <input type="file" id="founderTimetableFile" accept=".xlsx,.xls">
             <button class="btn btn-primary" type="button" id="founderTimetableUpload">Upload / replace workbook</button>
             <button class="btn btn-ghost" type="button" id="founderTimetableDelete" {% if not founder_timetable_source %}disabled{% endif %}>Delete workbook</button>
+            <button class="btn btn-ghost" type="button" id="founderTimetableRetry" hidden>Retry</button>
             <span id="founderTimetableBusy" role="status" hidden>Working…</span>
           </div>
           <small class="fc-pstep-body">The current workbook is the shared starting schedule for every owner workspace.</small>
@@ -2440,6 +2441,8 @@ body.fc-active {
   var timetableFile = document.getElementById('founderTimetableFile');
   var timetableStatus = document.getElementById('founderTimetableStatus');
   var timetableBusy = document.getElementById('founderTimetableBusy');
+  var timetableRetry = document.getElementById('founderTimetableRetry');
+  var timetableRetryMethod = null;
   function founderCsrf() {
     var item = document.cookie.split('; ').find(function(part) { return part.indexOf('csrftoken=') === 0; });
     return item ? decodeURIComponent(item.split('=').slice(1).join('=')) : '';
@@ -2455,14 +2458,25 @@ body.fc-active {
       var response = await fetch('/api/founder/timetable-source/', options);
       var payload = await response.json();
       if (!response.ok || !payload.success) throw new Error(payload.error || 'Could not update timetable.');
-      timetableStatus.textContent = payload.data ? 'Current file: ' + payload.data.filename : 'No shared Excel timetable has been uploaded yet.';
+      timetableStatus.textContent = payload.data ? 'Current file: ' + payload.data.filename : "Timetable Source Not Uploaded. Upload the institution's teaching timetable to make it available to the relevant classes.";
+      timetableStatus.setAttribute('role', 'status');
+      timetableRetry.hidden = true;
+      timetableRetryMethod = null;
       document.getElementById('founderTimetableDelete').disabled = !payload.data;
       timetableFile.value = '';
     } catch (error) {
-      timetableStatus.textContent = error.message;
+      timetableStatus.textContent = 'Unable to update the timetable source: ' + error.message;
+      timetableStatus.setAttribute('role', 'alert');
+      timetableRetryMethod = method === 'POST' && !timetableFile.files[0] ? null : method;
+      timetableRetry.textContent = method === 'DELETE' ? 'Retry delete' : 'Retry upload';
+      timetableRetry.hidden = !timetableRetryMethod;
     } finally { timetableBusy.hidden = true; }
   }
   document.getElementById('founderTimetableUpload').addEventListener('click', function() { updateFounderTimetable('POST'); });
+  timetableRetry.addEventListener('click', function() {
+    if (timetableRetryMethod === 'DELETE' && !window.confirm('Retry deleting the shared timetable workbook?')) return;
+    if (timetableRetryMethod) updateFounderTimetable(timetableRetryMethod);
+  });
   document.getElementById('founderTimetableDelete').addEventListener('click', function() {
     if (window.confirm('Delete the shared timetable workbook?')) updateFounderTimetable('DELETE');
   });

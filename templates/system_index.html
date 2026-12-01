@@ -5130,17 +5130,11 @@ footer img:hover {
 {% if owner_admin_authenticated %}
 <a href="{% if tenant_base_path %}{{ tenant_base_path }}/timetable/{% else %}{% url 'timetable' %}{% endif %}" class="timetable-shortcut" aria-label="Open timetable">📅 Timetable</a>
 {% else %}
-<button type="button" class="timetable-shortcut" aria-label="Open timetable" onclick="openPublicTimetablePopup()">📅 Timetable</button>
-<div class="timetable-popup-overlay" id="publicTimetablePopup" role="dialog" aria-modal="true" aria-label="Timetable" hidden>
-  <div class="timetable-popup-card">
-    <button type="button" class="timetable-popup-close" aria-label="Close timetable" onclick="closePublicTimetablePopup()">×</button>
-    <iframe title="Read-only academic timetable" src="{% if tenant_base_path %}{{ tenant_base_path }}/timetable/{% else %}{% url 'timetable' %}?demo=1{% endif %}"></iframe>
-  </div>
-</div>
+<a class="timetable-shortcut" aria-label="Open timetable" href="{% if is_tenant_system and tenant_base_path %}{{ tenant_base_path }}/timetable/{% elif is_tenant_system %}{% url 'timetable' %}{% else %}{% url 'timetable' %}?demo=1{% endif %}" target="_blank" rel="noopener noreferrer">📅 Timetable</a>
 {% endif %}
 <style>
-.timetable-shortcut{display:inline-flex;align-items:center;justify-content:flex-start;gap:5px;width:max-content;min-width:0;max-width:calc(100vw - 24px);white-space:nowrap;margin:8px 0 4px 12px;padding:4px 8px;border:1px solid #cbd5e1;border-radius:999px;background:#fff;color:#164e63;text-decoration:none;font-size:10px;font-weight:650;line-height:1.2;position:relative;z-index:2;cursor:pointer}
-.timetable-popup-overlay[hidden]{display:none!important}.timetable-popup-overlay{position:fixed;inset:0;z-index:100000;display:grid;place-items:center;padding:12px;background:rgba(8,15,30,.66);backdrop-filter:blur(4px)}.timetable-popup-card{position:relative;width:min(1100px,100%);height:min(90dvh,900px);overflow:hidden;border-radius:16px;background:#fff;box-shadow:0 20px 70px rgba(0,0,0,.35)}.timetable-popup-card iframe{display:block;width:100%;height:100%;border:0;background:#f8fafc}.timetable-popup-close{position:absolute;top:8px;right:8px;z-index:2;width:30px;height:30px;border:1px solid #cbd5e1;border-radius:50%;background:#fff;color:#0f172a;font-size:21px;line-height:1;cursor:pointer}
+.timetable-shortcut{--system-header-height:72px;position:sticky;top:calc(var(--system-header-height) + 8px);z-index:900;display:inline-flex;align-items:center;gap:5px;width:max-content;max-width:calc(100vw - 24px);margin:8px 0 4px 12px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:999px;background:#fff;color:#164e63;text-decoration:none;font-size:11px;font-weight:650;line-height:1.2;white-space:nowrap;box-shadow:0 2px 8px rgba(15,23,42,.18)}
+@media(max-width:600px){.timetable-shortcut{--system-header-height:64px;margin-left:8px;padding:7px 9px}}
 </style>
 
 <!-- Image Slider Container -->
@@ -13202,25 +13196,13 @@ document.addEventListener('keydown', function(e) {
 });
 
 // ================= DASHBOARD NAVIGATION FUNCTIONS =================
-function openPublicTimetablePopup() {
-  const popup = document.getElementById('publicTimetablePopup');
-  if (!popup) return;
-  popup.hidden = false;
-  document.body.style.overflow = 'hidden';
-  popup.querySelector('.timetable-popup-close')?.focus();
+function updateTimetableShortcutPosition() {
+  const shortcut = document.querySelector('.timetable-shortcut');
+  const header = document.querySelector('body > header');
+  if (shortcut && header) shortcut.style.setProperty('--system-header-height', `${Math.ceil(header.getBoundingClientRect().height)}px`);
 }
-
-function closePublicTimetablePopup() {
-  const popup = document.getElementById('publicTimetablePopup');
-  if (!popup) return;
-  popup.hidden = true;
-  document.body.style.overflow = '';
-  document.querySelector('.timetable-shortcut')?.focus();
-}
-
-document.addEventListener('keydown', function(event) {
-  if (event.key === 'Escape') closePublicTimetablePopup();
-});
+updateTimetableShortcutPosition();
+window.addEventListener('resize', updateTimetableShortcutPosition);
 
 async function openCardManagement() {
   if (!(await ensureOwnerAdminSectionAccess('Card Management'))) {
