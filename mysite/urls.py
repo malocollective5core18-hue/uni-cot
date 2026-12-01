@@ -24,6 +24,10 @@ urlpatterns = [
     path('service/', include('core.urls')),
 ]
 
+# Keep catalogue failures machine-readable even when an exception occurs before
+# the view can build its own JSON response (for example, tenant middleware).
+handler500 = 'core.views.timetable_catalogue_server_error'
+
 # Serve static files during development
 if settings.DEBUG:
     urlpatterns += static(settings.STATIC_URL, document_root=settings.BASE_DIR / 'static')

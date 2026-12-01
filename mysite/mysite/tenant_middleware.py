@@ -6,6 +6,7 @@ This middleware extracts subdomain from request and sets up tenant context.
 
 import logging
 import re
+import uuid
 from types import SimpleNamespace
 
 from django.http import HttpResponse, HttpResponseNotFound, JsonResponse
@@ -14,6 +15,7 @@ from django.shortcuts import redirect
 from django.contrib import messages
 from django.core.cache import cache
 from django.db import connection
+from django.utils import timezone
 
 logger = logging.getLogger(__name__)
 
@@ -39,18 +41,23 @@ class TenantMiddleware:
             version = cache.get(version_key, 1)
         return f"tenant-routing:path:{tenant_id}:{subdomain}:{tenant_key}:v{version}"
 
-    def _resolve_path_tenant(self, path_tenant):
-        """Resolve an exact path tuple, caching only already-valid tenant rows."""
+    def _resolve_path_tenant(self, path_tenant, client_request_id=''):
+        """Resolve an exact path tuple; cache failures fall back to the database."""
         from customers.models import CRTenant
 
-        cache_key = self._routing_cache_key(
-            path_tenant['tenant_id'],
-            path_tenant['tenant_slug'],
-            path_tenant['tenant_key'],
-        )
-        tenant = cache.get(cache_key)
-        if tenant is not None:
-            return tenant
+        cache_key = None
+        try:
+            cache_key = self._routing_cache_key(
+                path_tenant['tenant_id'],
+                path_tenant['tenant_slug'],
+                path_tenant['tenant_key'],
+            )
+            tenant = cache.get(cache_key)
+            if tenant is not None:
+                return tenant
+        except Exception as error:
+            self._log_routing_cache_fallback(path_tenant, 'cache_read', error, client_request_id)
+            cache_key = None
 
         tenant = CRTenant.objects.filter(
             id=path_tenant['tenant_id'],
@@ -58,9 +65,27 @@ class TenantMiddleware:
             tenant_key=path_tenant['tenant_key'],
             is_active=True,
         ).first()
-        if tenant is not None:
-            cache.set(cache_key, tenant, timeout=60)
+        if tenant is not None and cache_key:
+            try:
+                cache.set(cache_key, tenant, timeout=60)
+            except Exception as error:
+                self._log_routing_cache_fallback(path_tenant, 'cache_write', error, client_request_id)
         return tenant
+
+    def _log_routing_cache_fallback(self, path_tenant, operation, exception, client_request_id):
+        created = timezone.now()
+        logger.warning(
+            'Tenant routing cache fallback: %s', {
+                'error_id': f"UNI-TT-{created:%Y%m%d}-{uuid.uuid4().hex.upper()}",
+                'client_request_id': client_request_id[:80],
+                'operation': operation,
+                'tenant_id': path_tenant.get('tenant_id'),
+                'tenant_slug': path_tenant.get('tenant_slug'),
+                'timestamp': created.isoformat(),
+                'exception_type': type(exception).__name__,
+            },
+            exc_info=(type(exception), exception, exception.__traceback__),
+        )
 
     def _get_public_tenant_context(self, request):
         public_tenant = getattr(request, 'tenant', None)
@@ -170,7 +195,11 @@ class TenantMiddleware:
 
         path_tenant = self._extract_path_tenant(request.path)
         if path_tenant:
-            tenant = self._resolve_path_tenant(path_tenant)
+            client_request_id = str(request.headers.get('X-Client-Request-ID', '') or '').strip()
+            client_request_id = (
+                client_request_id if re.fullmatch(r'[A-Za-z0-9._:-]{8,80}', client_request_id) else ''
+            )
+            tenant = self._resolve_path_tenant(path_tenant, client_request_id)
             if not tenant:
                 return HttpResponseNotFound('Tenant not found')
 

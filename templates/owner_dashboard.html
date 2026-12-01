@@ -1162,6 +1162,8 @@ var courseCatalogueData = [];
 var selectedCourse = null;
 var catalogueVersion = 0;
 var catalogueRevision = 0;
+var catalogueConfigurationAvailable = true;
+var catalogueConfigurationError = null;
 var searchTimer = null;
 var searchController = null;
 var searchGeneration = 0;
@@ -1202,7 +1204,7 @@ function renderSelectedCourse(){
   if (selectedCourse.availability_count > availability.length) availability.push("and " + (selectedCourse.availability_count - availability.length) + " more timetable entries");
   selectedBox.textContent = "Selected: " + selectedCourse.code + " — " + selectedCourse.title + " · " + selectedCourse.cohort + ". " + availability.join("; ");
   selectedBox.hidden = false;
-  if (saveCourseButton) saveCourseButton.disabled = false;
+  if (saveCourseButton) saveCourseButton.disabled = !catalogueConfigurationAvailable;
 }
 async function loadOwnerCourseCatalogue(query, initial){
   if (!coursePanel || !courseStatus || !courseResults) return;
@@ -1241,6 +1243,13 @@ async function loadOwnerCourseCatalogue(query, initial){
     if (retryCatalogueButton) retryCatalogueButton.hidden = true;
     catalogueVersion = Number(payload.source_version || 0);
     if (payload.revision !== null && payload.revision !== undefined) catalogueRevision = Number(payload.revision || 0);
+    if (typeof payload.configuration_available === "boolean") {
+      catalogueConfigurationAvailable = payload.configuration_available;
+      catalogueConfigurationError = payload.configuration_error || null;
+      if (saveCourseButton) {
+        saveCourseButton.disabled = !catalogueConfigurationAvailable || !selectedCourse;
+      }
+    }
     var courses = Array.isArray(payload.courses) ? payload.courses : [];
     if (!selectedCourse && payload.configured_course) {
       selectedCourse = courses.find(function(course){
@@ -1254,12 +1263,13 @@ async function loadOwnerCourseCatalogue(query, initial){
     if (payload.configured_course && currentBox) {
       currentBox.textContent = "Current configuration: " + [payload.configured_course.code, payload.configured_course.title, payload.configured_course.cohort].filter(Boolean).join(" · ") + ".";
     }
-    courseStatusMessage(
-      payload.total_matches === 0
+    var resultMessage = payload.total_matches === 0
         ? (query ? "No courses match this search. Try a course code, name or cohort." : "The uploaded student timetable contains no course entries.")
-        : payload.total_matches + " course/cohort matches" + (payload.truncated ? " (showing first 50; refine your search)" : "") + ". Search by course code, name or cohort.",
-      payload.total_matches ? "results" : "empty"
-    );
+        : payload.total_matches + " course/cohort matches" + (payload.truncated ? " (showing first 50; refine your search)" : "") + ". Search by course code, name or cohort.";
+    if (catalogueConfigurationError) {
+      resultMessage += " Tenant timetable settings could not be read (" + catalogueConfigurationError.error_code + "). Saving is paused. Error ID: " + catalogueConfigurationError.error_id;
+    }
+    courseStatusMessage(resultMessage, catalogueConfigurationError ? "error" : (payload.total_matches ? "results" : "empty"));
   } catch (error) {
     if (error.name === "AbortError" || generation !== searchGeneration) return;
     var failureId = clientRequestId;
@@ -1286,7 +1296,7 @@ if (coursePanel && courseInput) {
   retryCatalogueButton.addEventListener("click", function(){ void loadOwnerCourseCatalogue(courseInput.value, true); });
 }
 if (saveCourseButton && coursePanel) saveCourseButton.addEventListener("click", async function(){
-  if (!selectedCourse || saveCourseButton.disabled) return;
+  if (!selectedCourse || !catalogueConfigurationAvailable || saveCourseButton.disabled) return;
   var previousLabel = saveCourseButton.textContent;
   saveCourseButton.disabled = true;
   saveCourseButton.textContent = "Saving and publishing…";
@@ -1325,7 +1335,7 @@ if (saveCourseButton && coursePanel) saveCourseButton.addEventListener("click", 
     courseStatusMessage("The save request could not reach the timetable service. Your previous configuration was preserved. Error ID: " + clientRequestId, "error");
   } finally {
     saveCourseButton.textContent = previousLabel;
-    saveCourseButton.disabled = !selectedCourse;
+    saveCourseButton.disabled = !selectedCourse || !catalogueConfigurationAvailable;
   }
 });
 

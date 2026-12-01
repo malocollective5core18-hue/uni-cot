@@ -16,6 +16,14 @@ CODE_TITLE = re.compile(
 class TimetableCatalogueError(ValueError):
     """The selected student worksheet cannot produce a course catalogue."""
 
+    def __init__(self, message, category='STUDENT_WORKBOOK_PARSE_FAILED'):
+        super().__init__(message)
+        self.category = category
+
+
+class TimetableCatalogueStorageError(OSError):
+    """The uploaded workbook exists but its backing storage cannot open it."""
+
 
 def normalize_search(value):
     return re.sub(r"\s+", " ", str(value or "")).strip().casefold()
@@ -39,16 +47,25 @@ def parse_student_timetable(file_object, sheet_name=""):
     try:
         workbook = load_workbook(file_object, read_only=False, data_only=True)
     except Exception as error:
-        raise TimetableCatalogueError("The student timetable workbook is invalid or unreadable.") from error
+        raise TimetableCatalogueError(
+            "The student timetable workbook is invalid or unreadable.",
+            category='STUDENT_WORKBOOK_INVALID',
+        ) from error
 
     try:
         if sheet_name and sheet_name not in workbook.sheetnames:
-            raise TimetableCatalogueError("The selected student worksheet is missing from the uploaded workbook.")
+            raise TimetableCatalogueError(
+                "The selected student worksheet is missing from the uploaded workbook.",
+                category='STUDENT_WORKSHEET_MISSING',
+            )
         selected = sheet_name if sheet_name else None
         if not selected:
             selected = next((name for name in workbook.sheetnames if "student" in name.casefold()), None)
         if not selected:
-            raise TimetableCatalogueError("The workbook does not contain its selected student worksheet.")
+            raise TimetableCatalogueError(
+                "The workbook does not contain its selected student worksheet.",
+                category='STUDENT_WORKSHEET_MISSING',
+            )
         sheet = workbook[selected]
         if sheet.max_row < 1 or sheet.max_column < 2:
             return {"institution_title": "", "courses": []}

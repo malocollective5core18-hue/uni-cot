@@ -14,7 +14,7 @@ from django.core.cache import cache
 from django.core.management import call_command
 from django.contrib.staticfiles import finders
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.db import IntegrityError, connection, transaction
+from django.db import DatabaseError, IntegrityError, ProgrammingError, connection, transaction
 from django.db.migrations.executor import MigrationExecutor
 from django.db.migrations.loader import MigrationLoader
 from django.db.migrations.recorder import MigrationRecorder
@@ -23,7 +23,7 @@ from django.contrib.auth.hashers import check_password, make_password
 from django.test import RequestFactory, SimpleTestCase, TestCase, TransactionTestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.template.loader import render_to_string
-from django.urls import reverse
+from django.urls import resolve, reverse
 
 from core import views
 from core.migration_recovery import (
@@ -243,7 +243,7 @@ class StudentTimetableCatalogueParserTests(SimpleTestCase):
         self.assertEqual(course['schedules'][0]['lecturer'], 'Dr Example')
 
     def test_upload_endpoint_returns_correlated_json_for_irrelevant_sheet_without_database_queries(self):
-        upload = self._upload(['Lecturer'], populated_sheet='Lecturer')
+        upload = FounderWorkbookValidationTests()._upload(['Lecturer'], populated_sheet='Lecturer')
         request = RequestFactory().post('/api/founder/timetable-source/', {
             'file': upload,
             'student_sheet_name': 'Lecturer',
@@ -257,6 +257,321 @@ class StudentTimetableCatalogueParserTests(SimpleTestCase):
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response['Content-Type'], 'application/json')
         self.assertTrue(response['X-Request-ID'])
+
+    def test_missing_student_worksheet_is_distinguished_from_invalid_workbook(self):
+        from openpyxl import Workbook
+        from core.timetable_catalogue import TimetableCatalogueError, parse_student_timetable
+
+        output = BytesIO()
+        workbook = Workbook()
+        workbook.active.title = 'Lecturer'
+        workbook.save(output)
+        workbook.close()
+        with self.assertRaises(TimetableCatalogueError) as raised:
+            parse_student_timetable(BytesIO(output.getvalue()), 'Students')
+        self.assertEqual(raised.exception.category, 'STUDENT_WORKSHEET_MISSING')
+
+    def test_invalid_workbook_has_a_distinct_error_category(self):
+        from core.timetable_catalogue import TimetableCatalogueError, parse_student_timetable
+
+        with self.assertRaises(TimetableCatalogueError) as raised:
+            parse_student_timetable(BytesIO(b'not an xlsx file'), 'Students')
+        self.assertEqual(raised.exception.category, 'STUDENT_WORKBOOK_INVALID')
+
+
+class OwnerCourseCatalogueCacheTests(SimpleTestCase):
+    def setUp(self):
+        with views._TIMETABLE_CATALOGUE_LOCAL_CACHE_LOCK:
+            views._TIMETABLE_CATALOGUE_LOCAL_CACHE.clear()
+        self.request = RequestFactory().get(
+            '/api/timetable/catalogue/',
+            HTTP_X_CLIENT_REQUEST_ID='UNI-TT-CLIENT-CACHE-TEST-0001',
+        )
+        self.request.tenant = SimpleNamespace(id=91, schema_name='bcit')
+        self.source = SimpleNamespace(
+            file=Mock(name='students-unique-cache-test.xlsx'),
+            original_filename='students.xlsx',
+            student_sheet_name='Students',
+            version=9101,
+        )
+        self.source.file.name = 'students-unique-cache-test.xlsx'
+        self.source.file.open.return_value = BytesIO(b'xlsx fixture')
+        self.indexed = {'institution_title': 'NIT', 'courses': []}
+
+    def _read_with(self, cache_get, cache_set=None, parser=None):
+        cache_set = cache_set or Mock()
+        parser = parser or Mock(return_value=self.indexed)
+        with patch('core.views.schema_context', return_value=nullcontext()), patch.object(
+            views.FounderTimetableSource.objects, 'filter', return_value=Mock(first=Mock(return_value=self.source))
+        ), patch.object(views.cache, 'get', side_effect=cache_get), patch.object(
+            views.cache, 'set', side_effect=cache_set
+        ), patch('core.timetable_catalogue.parse_student_timetable', parser):
+            result = views._read_owner_course_catalogue(self.request)
+        return result, cache_set, parser
+
+    def test_redis_cache_hit_uses_index_without_reopening_cloudinary_file(self):
+        result, _cache_set, parser = self._read_with(cache_get=Mock(return_value=self.indexed))
+
+        self.assertEqual(result[1], self.indexed)
+        self.source.file.open.assert_not_called()
+        parser.assert_not_called()
+
+    def test_cache_read_failure_falls_back_to_parsing_without_failing_catalogue(self):
+        result, cache_set, parser = self._read_with(cache_get=Mock(side_effect=RuntimeError('Redis read unavailable')))
+
+        self.assertEqual(result[1], self.indexed)
+        self.assertTrue(parser.called)
+        cache_set.assert_not_called()
+
+        self.source.file.open.side_effect = AssertionError('the process-local fallback should avoid another storage read')
+        result, _cache_set, parser = self._read_with(cache_get=Mock(side_effect=RuntimeError('Redis remains unavailable')))
+        self.assertEqual(result[1], self.indexed)
+        parser.assert_not_called()
+
+    def test_cache_write_failure_keeps_successfully_parsed_catalogue(self):
+        result, cache_set, parser = self._read_with(
+            cache_get=Mock(return_value=None),
+            cache_set=Mock(side_effect=RuntimeError('Redis write unavailable')),
+        )
+
+        self.assertEqual(result[1], self.indexed)
+        self.assertTrue(parser.called)
+        cache_set.assert_called_once()
+
+    def test_cloudinary_open_failure_is_not_reported_as_missing_workbook(self):
+        self.source.file.open.side_effect = OSError('storage unavailable')
+        with patch('core.views.schema_context', return_value=nullcontext()), patch.object(
+            views.FounderTimetableSource.objects, 'filter', return_value=Mock(first=Mock(return_value=self.source))
+        ), patch.object(views.cache, 'get', return_value=None):
+            with self.assertRaises(Exception) as raised:
+                views._read_owner_course_catalogue(self.request)
+        self.assertEqual(type(raised.exception).__name__, 'TimetableCatalogueStorageError')
+
+
+class OwnerCourseCatalogueEndpointFailureTests(SimpleTestCase):
+    def setUp(self):
+        self.tenant = SimpleNamespace(id=501, schema_name='bcit', subdomain='bcit', is_active=True, owner_id=73)
+        self.source = {'filename': 'students.xlsx', 'student_sheet_name': 'Students', 'version': 12}
+        self.indexed = {'institution_title': 'NIT', 'courses': []}
+
+    def _request(self, path='/api/timetable/catalogue/', **headers):
+        request = RequestFactory().get(path, **headers)
+        request.tenant = self.tenant
+        request.session = {'service_user': {'user_type': 'owner', 'owner_id': self.tenant.owner_id}}
+        return request
+
+    def test_missing_tenant_state_is_a_successful_unconfigured_result(self):
+        request = self._request()
+        with patch('service.views._has_owner_admin_access', return_value=True), patch.object(
+            views, '_read_owner_course_catalogue', return_value=(self.source, self.indexed)
+        ), patch.object(views.TenantTimetableState.objects, 'filter', return_value=Mock(first=Mock(return_value=None))):
+            response = views.api_owner_timetable_catalogue(request)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(json.loads(response.content)['revision'], 0)
+
+    def test_initial_and_typed_search_match_codes_names_and_cohorts(self):
+        courses = [
+            {'cohort': 'DCIT (51)', 'code': 'DCIT 08101', 'title': 'Data Communication',
+             'availability': [{'day': 'Monday', 'time': '07:00–09:00', 'venue': 'Room A'}], 'schedules': []},
+            {'cohort': 'BCIT (54)', 'code': 'BCIT 08101', 'title': 'Introduction to Computing',
+             'availability': [{'day': 'Tuesday', 'time': '08:00–10:00', 'venue': 'Room B'}], 'schedules': []},
+            {'cohort': 'CICT (65)', 'code': 'BCIT 08101', 'title': 'Introduction to Computing',
+             'availability': [{'day': 'Wednesday', 'time': '09:00–10:00', 'venue': 'Room C'}], 'schedules': []},
+        ]
+        indexed = {'institution_title': 'NIT', 'courses': courses}
+        for query, expected in (
+            ('DCIT', {'DCIT (51)'}),
+            ('BCIT', {'BCIT (54)', 'CICT (65)'}),
+            ('CICT', {'CICT (65)'}),
+            ('INTRODUCTION   TO COMPUTING', {'BCIT (54)', 'CICT (65)'}),
+        ):
+            request = self._request(
+                f'/api/timetable/catalogue/?q={query}',
+                HTTP_X_CLIENT_REQUEST_ID='UNI-TT-CLIENT-SEARCH-TEST-0001',
+            )
+            with patch('service.views._has_owner_admin_access', return_value=True), patch.object(
+                views, '_read_owner_course_catalogue', return_value=(self.source, indexed)
+            ):
+                response = views.api_owner_timetable_catalogue(request)
+            payload = json.loads(response.content)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual({item['cohort'] for item in payload['courses']}, expected)
+
+        initial = self._request('/api/timetable/catalogue/?with_state=1')
+        with patch('service.views._has_owner_admin_access', return_value=True), patch.object(
+            views, '_read_owner_course_catalogue', return_value=(self.source, indexed)
+        ), patch.object(views.TenantTimetableState.objects, 'filter', return_value=Mock(first=Mock(return_value=None))):
+            response = views.api_owner_timetable_catalogue(initial)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(json.loads(response.content)['total_matches'], 3)
+
+    def test_tenant_state_database_failure_keeps_courses_and_returns_correlated_state_error(self):
+        client_id = 'UNI-TT-CLIENT-STATE-DB-0001'
+        request = self._request(HTTP_X_CLIENT_REQUEST_ID=client_id)
+        indexed = {'institution_title': 'NIT', 'courses': [{
+            'cohort': 'DCIT (51)', 'code': 'DCIT 08101', 'title': 'Data Communication',
+            'availability': [], 'schedules': [],
+        }]}
+        with patch('service.views._has_owner_admin_access', return_value=True), patch.object(
+            views, '_read_owner_course_catalogue', return_value=(self.source, indexed)
+        ), patch.object(views.TenantTimetableState.objects, 'filter', side_effect=DatabaseError('simulated tenant table failure')):
+            response = views.api_owner_timetable_catalogue(request)
+
+        payload = json.loads(response.content)
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(payload['success'])
+        self.assertEqual(payload['courses'][0]['code'], 'DCIT 08101')
+        self.assertFalse(payload['configuration_available'])
+        self.assertEqual(payload['configuration_error']['error_code'], 'TENANT_TIMETABLE_STATE_DATABASE_FAILED')
+        self.assertEqual(payload['configuration_error']['client_request_id'], client_id)
+        self.assertEqual(response['X-Client-Request-ID'], client_id)
+        self.assertEqual(response['X-State-Error-ID'], payload['configuration_error']['error_id'])
+
+    def test_missing_tenant_state_table_is_distinguished_from_database_outage(self):
+        request = self._request(HTTP_X_CLIENT_REQUEST_ID='UNI-TT-CLIENT-MISSING-TABLE-0001')
+        with patch('service.views._has_owner_admin_access', return_value=True), patch.object(
+            views, '_read_owner_course_catalogue', return_value=(self.source, self.indexed)
+        ), patch.object(views.TenantTimetableState.objects, 'filter', side_effect=ProgrammingError('relation missing')):
+            response = views.api_owner_timetable_catalogue(request)
+
+        payload = json.loads(response.content)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(payload['configuration_error']['error_code'], 'TENANT_TIMETABLE_STATE_SCHEMA_UNAVAILABLE')
+        self.assertEqual(payload['configuration_error']['client_request_id'], 'UNI-TT-CLIENT-MISSING-TABLE-0001')
+
+    def test_owner_permission_failure_remains_json_and_correlated(self):
+        request = self._request(HTTP_X_CLIENT_REQUEST_ID='UNI-TT-CLIENT-DENIED-0001')
+        with patch('service.views._has_owner_admin_access', return_value=False):
+            response = views.api_owner_timetable_catalogue(request)
+
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response['Content-Type'], 'application/json')
+        self.assertEqual(json.loads(response.content)['client_request_id'], 'UNI-TT-CLIENT-DENIED-0001')
+
+    def test_owner_access_database_failure_is_controlled_json(self):
+        request = self._request(HTTP_X_CLIENT_REQUEST_ID='UNI-TT-CLIENT-OWNER-DB-0001')
+        with patch('service.views._has_owner_admin_access', side_effect=DatabaseError('public owner query failed')):
+            response = views.api_owner_timetable_catalogue(request)
+
+        payload = json.loads(response.content)
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(payload['error_code'], 'OWNER_ACCESS_DATABASE_FAILED')
+        self.assertEqual(payload['client_request_id'], 'UNI-TT-CLIENT-OWNER-DB-0001')
+
+    def test_shared_source_database_failure_is_controlled_json(self):
+        request = self._request(HTTP_X_CLIENT_REQUEST_ID='UNI-TT-CLIENT-SOURCE-DB-0001')
+        with patch('service.views._has_owner_admin_access', return_value=True), patch.object(
+            views, '_read_owner_course_catalogue', side_effect=DatabaseError('public source query failed')
+        ):
+            response = views.api_owner_timetable_catalogue(request)
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(json.loads(response.content)['error_code'], 'STUDENT_SOURCE_DATABASE_FAILED')
+
+    def test_missing_workbook_returns_json_not_empty_catalogue(self):
+        request = self._request(HTTP_X_CLIENT_REQUEST_ID='UNI-TT-CLIENT-SOURCE-MISSING-01')
+        with patch('service.views._has_owner_admin_access', return_value=True), patch.object(
+            views, '_read_owner_course_catalogue', return_value=(None, None)
+        ):
+            response = views.api_owner_timetable_catalogue(request)
+
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(json.loads(response.content)['error_code'], 'STUDENT_WORKBOOK_MISSING')
+
+    def test_repeated_failures_get_unique_server_ids_correlated_to_same_client_id(self):
+        client_id = 'UNI-TT-CLIENT-CORRELATION-0001'
+        error_ids = []
+        for _ in range(2):
+            request = self._request(HTTP_X_CLIENT_REQUEST_ID=client_id)
+            with patch('service.views._has_owner_admin_access', return_value=True), patch.object(
+                views, '_read_owner_course_catalogue', return_value=(None, None)
+            ):
+                with self.assertLogs(views.logger.name, level='WARNING') as captured:
+                    response = views.api_owner_timetable_catalogue(request)
+            payload = json.loads(response.content)
+            error_ids.append(payload['error_id'])
+            log_output = '\n'.join(captured.output)
+            self.assertEqual(payload['client_request_id'], client_id)
+            self.assertEqual(response['X-Client-Request-ID'], client_id)
+            self.assertEqual(response['X-Error-ID'], payload['error_id'])
+            self.assertIn(client_id, log_output)
+            self.assertIn(payload['error_id'], log_output)
+        self.assertNotEqual(error_ids[0], error_ids[1])
+
+    def test_storage_and_parser_failures_have_separate_codes(self):
+        from core.timetable_catalogue import TimetableCatalogueError, TimetableCatalogueStorageError
+
+        for exception, expected_code in (
+            (TimetableCatalogueStorageError('storage unavailable'), 'STUDENT_WORKBOOK_STORAGE_FAILED'),
+            (TimetableCatalogueError('worksheet missing', category='STUDENT_WORKSHEET_MISSING'), 'STUDENT_WORKSHEET_MISSING'),
+        ):
+            request = self._request(HTTP_X_CLIENT_REQUEST_ID='UNI-TT-CLIENT-READ-FAIL-0001')
+            with patch('service.views._has_owner_admin_access', return_value=True), patch.object(
+                views, '_read_owner_course_catalogue', side_effect=exception
+            ):
+                response = views.api_owner_timetable_catalogue(request)
+            self.assertEqual(response.status_code, 503)
+            self.assertEqual(json.loads(response.content)['error_code'], expected_code)
+
+    def test_owner_from_another_tenant_is_rejected_before_owner_lookup(self):
+        request = self._request()
+        self.tenant.owner_id = 999
+        with patch('service.views._get_owner_by_id', side_effect=AssertionError('wrong tenant must fail before owner lookup')):
+            from service.views import _has_owner_admin_access
+            self.assertFalse(_has_owner_admin_access(request, self.tenant))
+
+    def test_valid_empty_search_is_successful_and_does_not_query_tenant_state(self):
+        request = self._request('/api/timetable/catalogue/?q=DCIT', HTTP_X_CLIENT_REQUEST_ID='UNI-TT-CLIENT-EMPTY-0001')
+        with patch('service.views._has_owner_admin_access', return_value=True), patch.object(
+            views, '_read_owner_course_catalogue', return_value=(self.source, self.indexed)
+        ), patch.object(views.TenantTimetableState.objects, 'filter', side_effect=AssertionError('query must be skipped')):
+            response = views.api_owner_timetable_catalogue(request)
+
+        payload = json.loads(response.content)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(payload['courses'], [])
+        self.assertEqual(payload['total_matches'], 0)
+
+    def test_unexpected_catalogue_error_returns_controlled_json_500(self):
+        request = self._request(HTTP_X_CLIENT_REQUEST_ID='UNI-TT-CLIENT-UNEXPECTED-0001')
+        with patch('service.views._has_owner_admin_access', return_value=True), patch.object(
+            views, '_read_owner_course_catalogue', return_value=(self.source, self.indexed)
+        ), patch.object(views.TenantTimetableState.objects, 'filter', side_effect=RuntimeError('unexpected internal failure')):
+            response = views.api_owner_timetable_catalogue(request)
+
+        payload = json.loads(response.content)
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(payload['error_code'], 'CATALOGUE_UNEXPECTED_FAILURE')
+        self.assertNotIn('unexpected internal failure', response.content.decode())
+        self.assertEqual(payload['client_request_id'], 'UNI-TT-CLIENT-UNEXPECTED-0001')
+
+    def test_unhandled_server_error_handler_returns_diagnostic_json(self):
+        request = self._request(HTTP_X_CLIENT_REQUEST_ID='UNI-TT-CLIENT-HANDLER-0001')
+        response = views.timetable_catalogue_server_error(request)
+
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(response['Content-Type'], 'application/json')
+        self.assertEqual(response['X-Error-ID'], json.loads(response.content)['error_id'])
+
+    def test_unhandled_error_handler_does_not_reread_a_failed_session_store(self):
+        request = self._request(HTTP_X_CLIENT_REQUEST_ID='UNI-TT-CLIENT-SESSION-FAIL-0001')
+        request.session = Mock()
+        request.session.get.side_effect = RuntimeError('session cache unavailable')
+
+        response = views.timetable_catalogue_server_error(request)
+
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(json.loads(response.content)['client_request_id'], 'UNI-TT-CLIENT-SESSION-FAIL-0001')
+
+    def test_public_service_and_tenant_prefixed_catalogue_urls_resolve(self):
+        paths = (
+            '/api/timetable/catalogue/',
+            '/service/api/timetable/catalogue/',
+            f"/t/{self.tenant.subdomain}/{self.tenant.id}/{'B' * 20}/api/timetable/catalogue/",
+        )
+        for path in paths:
+            self.assertIs(resolve(path).func, views.api_owner_timetable_catalogue)
 
 
 class MigrationRecoveryStateTests(SimpleTestCase):

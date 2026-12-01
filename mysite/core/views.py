@@ -1,7 +1,9 @@
 import json
 import logging
 import re
+import threading
 import uuid
+from collections import OrderedDict
 from hashlib import sha256
 from datetime import datetime
 from pathlib import Path
@@ -57,6 +59,10 @@ from service.models import Comment, Member, OwnerUser
 
 
 logger = logging.getLogger(__name__)
+_TIMETABLE_CATALOGUE_CLIENT_ID_RE = re.compile(r'^[A-Za-z0-9._:-]{8,80}$')
+_TIMETABLE_CATALOGUE_LOCAL_CACHE = OrderedDict()
+_TIMETABLE_CATALOGUE_LOCAL_CACHE_LOCK = threading.RLock()
+_TIMETABLE_CATALOGUE_LOCAL_CACHE_LIMIT = 2
 
 EXCEL_USER_HEADERS = ('Full Name', 'Registration Number', 'Phone Number', 'Groups')
 
@@ -735,13 +741,26 @@ def _founder_timetable_source_payload():
     }
 
 
+def _timetable_client_request_id(request):
+    supplied = str(request.headers.get('X-Client-Request-ID', '') or '').strip()
+    if _TIMETABLE_CATALOGUE_CLIENT_ID_RE.fullmatch(supplied):
+        return supplied
+    return f"UNI-TT-CLIENT-{uuid.uuid4().hex[:20].upper()}"
+
+
 def _timetable_diagnostic_response(request, operation, error_code, message, status, exception=None, source_version=None):
     created = timezone.now()
-    error_id = f"UNI-TT-{created:%Y%m%d}-{uuid.uuid4().hex[:10].upper()}"
+    error_id = f"UNI-TT-{created:%Y%m%d}-{uuid.uuid4().hex.upper()}"
+    client_request_id = _timetable_client_request_id(request)
     if source_version is None and exception is not None:
         source_version = getattr(exception, 'source_version', None)
     tenant = getattr(request, 'tenant', None)
-    user = request.session.get('service_user') or {}
+    try:
+        user = getattr(request, 'session', {}).get('service_user') or {}
+    except Exception:
+        # Session storage (Redis in production) can be the failing dependency;
+        # diagnostics must still return JSON without retrying a failed session read.
+        user = {}
     context = {
         'error_id': error_id,
         'error_code': error_code,
@@ -751,7 +770,7 @@ def _timetable_diagnostic_response(request, operation, error_code, message, stat
         'tenant_schema': getattr(tenant, 'schema_name', None),
         'user_id': user.get('owner_id'),
         'source_version': source_version,
-        'client_request_id': request.headers.get('X-Client-Request-ID', '')[:80],
+        'client_request_id': client_request_id,
         'timestamp': created.isoformat(),
         'exception_type': type(exception).__name__ if exception else None,
     }
@@ -767,15 +786,80 @@ def _timetable_diagnostic_response(request, operation, error_code, message, stat
         'error_code': error_code,
         'operation': operation,
         'timestamp': created.isoformat(),
+        'client_request_id': client_request_id,
     }, status=status)
     response['X-Error-ID'] = error_id
+    response['X-Client-Request-ID'] = client_request_id
     response['Cache-Control'] = 'private, no-store'
     return response
 
 
-def _read_owner_course_catalogue():
+def timetable_catalogue_server_error(request):
+    """Return a correlated JSON 500 if an exception escapes catalogue middleware/view handling."""
+    if '/api/timetable/catalogue/' in (request.path or ''):
+        return _timetable_diagnostic_response(
+            request, 'course_catalogue_pipeline', 'UNHANDLED_CATALOGUE_SERVER_ERROR',
+            'The course catalogue request failed before it could be completed. Share this error ID with support.',
+            500,
+        )
+    from django.views.defaults import server_error
+    return server_error(request)
+
+
+def _log_timetable_cache_fallback(request, source_version, operation, exception=None):
+    created = timezone.now()
+    context = {
+        'error_id': f"UNI-TT-{created:%Y%m%d}-{uuid.uuid4().hex.upper()}",
+        'client_request_id': _timetable_client_request_id(request) if request else None,
+        'operation': operation,
+        'path': request.path if request else None,
+        'tenant_id': getattr(getattr(request, 'tenant', None), 'id', None) if request else None,
+        'tenant_schema': getattr(getattr(request, 'tenant', None), 'schema_name', None) if request else None,
+        'source_version': source_version,
+        'timestamp': created.isoformat(),
+        'exception_type': type(exception).__name__ if exception else None,
+    }
+    logger.warning(
+        'Timetable catalogue cache fallback: %s', context,
+        exc_info=(type(exception), exception, exception.__traceback__) if exception else None,
+    )
+
+
+def _valid_owner_course_index(indexed):
+    if not isinstance(indexed, dict) or not isinstance(indexed.get('courses'), list):
+        return False
+    return all(
+        isinstance(item, dict)
+        and all(isinstance(item.get(key), str) for key in ('cohort', 'code', 'title'))
+        and isinstance(item.get('availability'), list)
+        and isinstance(item.get('schedules'), list)
+        for item in indexed['courses']
+    )
+
+
+def _remember_local_timetable_catalogue(cache_key, indexed):
+    with _TIMETABLE_CATALOGUE_LOCAL_CACHE_LOCK:
+        _TIMETABLE_CATALOGUE_LOCAL_CACHE[cache_key] = indexed
+        _TIMETABLE_CATALOGUE_LOCAL_CACHE.move_to_end(cache_key)
+        while len(_TIMETABLE_CATALOGUE_LOCAL_CACHE) > _TIMETABLE_CATALOGUE_LOCAL_CACHE_LIMIT:
+            _TIMETABLE_CATALOGUE_LOCAL_CACHE.popitem(last=False)
+
+
+def _get_local_timetable_catalogue(cache_key):
+    with _TIMETABLE_CATALOGUE_LOCAL_CACHE_LOCK:
+        indexed = _TIMETABLE_CATALOGUE_LOCAL_CACHE.get(cache_key)
+        if indexed is not None:
+            _TIMETABLE_CATALOGUE_LOCAL_CACHE.move_to_end(cache_key)
+        return indexed
+
+
+def _read_owner_course_catalogue(request=None):
     """Use the processed students-only source and cache parsing by source version."""
-    from .timetable_catalogue import parse_student_timetable
+    from .timetable_catalogue import (
+        TimetableCatalogueError,
+        TimetableCatalogueStorageError,
+        parse_student_timetable,
+    )
 
     with schema_context(getattr(settings, 'PUBLIC_SCHEMA_NAME', 'public')):
         source = FounderTimetableSource.objects.filter(pk=1).first()
@@ -783,19 +867,52 @@ def _read_owner_course_catalogue():
             return None, None
         source_version = source.version
         source_name = source.file.name
-        cache_key = f"owner_timetable_catalogue:{source_version}:{sha256(source_name.encode()).hexdigest()[:16]}"
-        indexed = cache.get(cache_key)
+        cache_key = f"owner_timetable_catalogue:v2:{source_version}:{sha256(source_name.encode()).hexdigest()[:16]}"
+        cache_available = True
+        try:
+            indexed = cache.get(cache_key)
+        except Exception as error:
+            cache_available = False
+            _log_timetable_cache_fallback(request, source_version, 'cache_read', error)
+            indexed = None
+        if indexed is not None and not _valid_owner_course_index(indexed):
+            _log_timetable_cache_fallback(request, source_version, 'cache_invalid_payload')
+            indexed = None
+        if indexed is None:
+            indexed = _get_local_timetable_catalogue(cache_key)
         if indexed is None:
             try:
                 file_handle = source.file.open('rb')
+            except Exception as error:
+                raise TimetableCatalogueStorageError('The timetable source file could not be opened.') from error
+            try:
                 try:
                     indexed = parse_student_timetable(file_handle, source.student_sheet_name)
-                finally:
+                except TimetableCatalogueError:
+                    raise
+                except Exception as error:
+                    raise TimetableCatalogueError(
+                        'The timetable workbook could not be processed.',
+                        category='STUDENT_WORKBOOK_PARSE_FAILED',
+                    ) from error
+            finally:
+                try:
                     file_handle.close()
-            except Exception as error:
-                error.source_version = source_version
-                raise
-            cache.set(cache_key, indexed, 60 * 60)
+                except Exception as error:
+                    raise TimetableCatalogueStorageError('The timetable source file could not be closed.') from error
+            if not _valid_owner_course_index(indexed):
+                raise TimetableCatalogueError(
+                    'The timetable parser returned an invalid course index.',
+                    category='STUDENT_WORKBOOK_PARSE_FAILED',
+                )
+            _remember_local_timetable_catalogue(cache_key, indexed)
+            if cache_available:
+                try:
+                    cache.set(cache_key, indexed, 60 * 60)
+                except Exception as error:
+                    _log_timetable_cache_fallback(request, source_version, 'cache_write', error)
+        else:
+            _remember_local_timetable_catalogue(cache_key, indexed)
         return {
             'filename': source.original_filename,
             'student_sheet_name': source.student_sheet_name,
@@ -809,20 +926,82 @@ def _normalized_timetable_identity(value):
 
 @require_http_methods(['GET'])
 def api_owner_timetable_catalogue(request):
+    try:
+        return _api_owner_timetable_catalogue(request)
+    except ProgrammingError as error:
+        return _timetable_diagnostic_response(
+            request, 'course_catalogue', 'CATALOGUE_DATABASE_SCHEMA_UNAVAILABLE',
+            'A database schema required by the course catalogue is unavailable. Retry shortly or share this error ID with support.',
+            503, exception=error,
+        )
+    except DatabaseError as error:
+        return _timetable_diagnostic_response(
+            request, 'course_catalogue', 'CATALOGUE_DATABASE_QUERY_FAILED',
+            'The course catalogue could not be loaded because a database query failed. Retry shortly or share this error ID with support.',
+            503, exception=error,
+        )
+    except Exception as error:
+        return _timetable_diagnostic_response(
+            request, 'course_catalogue', 'CATALOGUE_UNEXPECTED_FAILURE',
+            'The course catalogue could not be loaded because an unexpected server error occurred. Share this error ID with support.',
+            500, exception=error,
+        )
+
+
+def _api_owner_timetable_catalogue(request):
     """Search actual student courses; workbook processing is cached per source version."""
     tenant = getattr(request, 'tenant', None)
     from service.views import _has_owner_admin_access
-    if not tenant or getattr(tenant, 'schema_name', None) in {None, '', 'public'} or not _has_owner_admin_access(request, tenant):
+    try:
+        owner_access = bool(
+            tenant
+            and getattr(tenant, 'schema_name', None) not in {None, '', 'public'}
+            and _has_owner_admin_access(request, tenant)
+        )
+    except ProgrammingError as error:
+        return _timetable_diagnostic_response(
+            request, 'course_catalogue_authorization', 'OWNER_ACCESS_SCHEMA_UNAVAILABLE',
+            'Your owner access could not be checked because tenant registry tables are unavailable. Retry shortly or share this error ID with support.',
+            503, exception=error,
+        )
+    except DatabaseError as error:
+        return _timetable_diagnostic_response(
+            request, 'course_catalogue_authorization', 'OWNER_ACCESS_DATABASE_FAILED',
+            'Your owner access could not be checked because a database query failed. Retry shortly or share this error ID with support.',
+            503, exception=error,
+        )
+    if not owner_access:
         return _timetable_diagnostic_response(
             request, 'course_catalogue', 'OWNER_PERMISSION_DENIED',
             'Your owner session could not access this tenant course catalogue.', 403,
         )
     try:
-        source, indexed = _read_owner_course_catalogue()
-    except Exception as error:
+        source, indexed = _read_owner_course_catalogue(request)
+    except ProgrammingError as error:
         return _timetable_diagnostic_response(
-            request, 'course_catalogue', 'STUDENT_WORKBOOK_READ_FAILED',
-            'Unable to read the processed student timetable. Retry or share this error ID with support.',
+            request, 'course_catalogue_source', 'STUDENT_SOURCE_SCHEMA_UNAVAILABLE',
+            'The uploaded student timetable source table is unavailable. Retry shortly or share this error ID with support.',
+            503, exception=error,
+        )
+    except DatabaseError as error:
+        return _timetable_diagnostic_response(
+            request, 'course_catalogue_source', 'STUDENT_SOURCE_DATABASE_FAILED',
+            'The student timetable source could not be checked because a database query failed. Retry shortly or share this error ID with support.',
+            503, exception=error,
+        )
+    except Exception as error:
+        from .timetable_catalogue import TimetableCatalogueError, TimetableCatalogueStorageError
+        if isinstance(error, TimetableCatalogueStorageError):
+            error_code = 'STUDENT_WORKBOOK_STORAGE_FAILED'
+            message = 'The uploaded student timetable exists but its file storage could not open it. Retry shortly or share this error ID with support.'
+        elif isinstance(error, TimetableCatalogueError):
+            error_code = error.category
+            message = 'The uploaded student timetable could not be processed. Check the selected Students worksheet or share this error ID with support.'
+        else:
+            error_code = 'STUDENT_WORKBOOK_READ_FAILED'
+            message = 'Unable to read the processed student timetable. Retry or share this error ID with support.'
+        return _timetable_diagnostic_response(
+            request, 'course_catalogue_source', error_code, message,
             503, exception=error,
         )
     if not source:
@@ -848,7 +1027,40 @@ def api_owner_timetable_catalogue(request):
     matching.sort(key=lambda item: (item['cohort'].casefold(), item['code'].casefold(), item['title'].casefold()))
 
     include_state = not query or request.GET.get('with_state') == '1'
-    state_row = TenantTimetableState.objects.filter(pk=1).first() if include_state else None
+    configuration_available = True if include_state else None
+    configuration_error = None
+    try:
+        state_row = TenantTimetableState.objects.filter(pk=1).first() if include_state else None
+    except ProgrammingError as error:
+        diagnostic = _timetable_diagnostic_response(
+            request, 'course_catalogue_tenant_state', 'TENANT_TIMETABLE_STATE_SCHEMA_UNAVAILABLE',
+            'The course list is available, but this tenant timetable state table is unavailable. Course publishing is paused until the tenant schema is repaired.',
+            503, exception=error, source_version=source['version'],
+        )
+        diagnostic_payload = json.loads(diagnostic.content)
+        configuration_available = False
+        configuration_error = {
+            'error_id': diagnostic_payload['error_id'],
+            'error_code': diagnostic_payload['error_code'],
+            'message': diagnostic_payload['error'],
+            'client_request_id': diagnostic_payload['client_request_id'],
+        }
+        state_row = None
+    except DatabaseError as error:
+        diagnostic = _timetable_diagnostic_response(
+            request, 'course_catalogue_tenant_state', 'TENANT_TIMETABLE_STATE_DATABASE_FAILED',
+            'The course catalogue is available, but this tenant timetable state could not be checked. Retry shortly or share this error ID with support.',
+            503, exception=error, source_version=source['version'],
+        )
+        diagnostic_payload = json.loads(diagnostic.content)
+        configuration_available = False
+        configuration_error = {
+            'error_id': diagnostic_payload['error_id'],
+            'error_code': diagnostic_payload['error_code'],
+            'message': diagnostic_payload['error'],
+            'client_request_id': diagnostic_payload['client_request_id'],
+        }
+        state_row = None
     state_data = state_row.state if state_row and isinstance(state_row.state, dict) else {}
     schedules = state_data.get('schedules', []) if isinstance(state_data.get('schedules'), list) else []
     selected = state_data.get('configured_course')
@@ -864,8 +1076,10 @@ def api_owner_timetable_catalogue(request):
         'source_version': source['version'],
         'source_filename': source['filename'],
         'student_sheet_name': source['student_sheet_name'],
-        'revision': (state_row.revision if state_row else 0) if include_state else None,
+        'revision': None if not include_state or not configuration_available else (state_row.revision if state_row else 0),
         'configured_course': selected,
+        'configuration_available': configuration_available,
+        'configuration_error': configuration_error,
         'total_matches': len(matching),
         'courses': [{
             'cohort': item['cohort'],
@@ -877,6 +1091,9 @@ def api_owner_timetable_catalogue(request):
         'truncated': len(matching) > 50,
     })
     response['Cache-Control'] = 'private, no-store'
+    response['X-Client-Request-ID'] = _timetable_client_request_id(request)
+    if configuration_error:
+        response['X-State-Error-ID'] = configuration_error['error_id']
     return response
 
 
@@ -1098,7 +1315,7 @@ def api_timetable_state(request, *args, **kwargs):
                 exam_sources = exam_sources_metadata()
         except (DatabaseError, OperationalError, ProgrammingError) as error:
             source_lookup_failed = True
-            error_id = f"UNI-TT-{timezone.now():%Y%m%d}-{uuid.uuid4().hex[:10].upper()}"
+            error_id = f"UNI-TT-{timezone.now():%Y%m%d}-{uuid.uuid4().hex.upper()}"
             source_lookup_diagnostic = {
                 'error_id': error_id,
                 'error_code': 'STUDENT_SOURCE_LOOKUP_FAILED',
@@ -1403,7 +1620,7 @@ def api_tenant_timetable_source_file(request):
     response = FileResponse(file_handle, as_attachment=True, filename=filename, content_type=content_type)
     response['Cache-Control'] = 'private, no-store'
     response['X-Content-Type-Options'] = 'nosniff'
-    response['X-Request-ID'] = f"UNI-TT-{timezone.now():%Y%m%d}-{uuid.uuid4().hex[:10].upper()}"
+    response['X-Request-ID'] = f"UNI-TT-{timezone.now():%Y%m%d}-{uuid.uuid4().hex.upper()}"
     return response
 
 

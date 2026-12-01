@@ -26,6 +26,48 @@ from mysite.tests.helpers import CacheIsolationMixin
 from service.models import OwnerUser
 
 
+class TenantPathCacheResilienceTests(SimpleTestCase):
+    def setUp(self):
+        self.middleware = TenantMiddleware(Mock())
+        self.path_tenant = {
+            'tenant_id': 904,
+            'tenant_slug': 'bcit',
+            'tenant_key': 'B' * 20,
+        }
+        self.tenant = SimpleNamespace(id=904, subdomain='bcit', tenant_key='B' * 20)
+
+    @patch('customers.models.CRTenant.objects.filter')
+    @patch('mysite.mysite.tenant_middleware.cache.get', side_effect=RuntimeError('Redis unavailable'))
+    @patch.object(TenantMiddleware, '_routing_cache_key', return_value='tenant-routing-key')
+    def test_path_tenant_cache_read_failure_falls_back_to_exact_database_lookup(
+        self, _mocked_key, _mocked_cache_get, mocked_filter
+    ):
+        mocked_filter.return_value.first.return_value = self.tenant
+
+        resolved = self.middleware._resolve_path_tenant(self.path_tenant, 'UNI-TT-CLIENT-ROUTE-0001')
+
+        self.assertIs(resolved, self.tenant)
+        mocked_filter.assert_called_once_with(
+            id=904,
+            subdomain='bcit',
+            tenant_key='B' * 20,
+            is_active=True,
+        )
+
+    @patch('customers.models.CRTenant.objects.filter')
+    @patch('mysite.mysite.tenant_middleware.cache.get', return_value=None)
+    @patch('mysite.mysite.tenant_middleware.cache.set', side_effect=RuntimeError('Redis unavailable'))
+    @patch.object(TenantMiddleware, '_routing_cache_key', return_value='tenant-routing-key')
+    def test_path_tenant_cache_write_failure_keeps_database_resolved_tenant(
+        self, _mocked_key, _mocked_cache_set, _mocked_cache_get, mocked_filter
+    ):
+        mocked_filter.return_value.first.return_value = self.tenant
+
+        resolved = self.middleware._resolve_path_tenant(self.path_tenant, 'UNI-TT-CLIENT-ROUTE-0002')
+
+        self.assertIs(resolved, self.tenant)
+
+
 class ProvisioningStartupCommandTests(SimpleTestCase):
     @patch(
         "customers.management.commands.process_provisioning_jobs.recover_stale_jobs",
