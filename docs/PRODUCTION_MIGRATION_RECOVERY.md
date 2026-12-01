@@ -10,10 +10,16 @@ independently verified.
 The repository's `render.yaml` start command runs
 `reconcile_timetable_migrations` before any call to `migrate_schemas`. The
 command checks `public` and registered tenant schemas. For a schema whose
-recorded history includes `core.0006`, it compares
-existing timetable table columns, PostgreSQL types, nullability, lengths, defaults,
-primary keys, check constraints, and unexpected indexes/unique/foreign-key
-constraints against the historical model state at `core.0007`. If all existing
+recorded history includes `core.0006`, it compares existing timetable table
+columns, PostgreSQL types, nullability, lengths, defaults, primary keys, check
+constraints, and unexpected indexes/unique/foreign-key constraints against the
+historical model state at `core.0007`. Server defaults may be absent, or match
+the model's explicit numeric/JSON defaults; `auto_now` timestamps also accept
+recognized current-time expressions such as `now()`. Unknown defaults stop
+recovery. Positive-integer checks must enforce the model's minimum values; known
+stronger forms such as singleton `id = 1`, `version >= 1`, and `revision >= 1`
+are accepted without changing those constraints. Missing/weaker checks and
+unrecognized checks stop recovery. If all existing
 tables match, it creates any missing counterpart using the historical model and
 records `core.0007` in that schema's `django_migrations` table in the same database
 transaction. It does not update timetable rows or file references. A schema with no

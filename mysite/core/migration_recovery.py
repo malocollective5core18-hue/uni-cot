@@ -1,6 +1,5 @@
 """Validated adoption of timetable tables left behind by interrupted migrations."""
 
-from collections import Counter
 import re
 
 from django.db import connection, transaction
@@ -54,6 +53,112 @@ def _normalize_check(expression):
     return re.sub(r'[\s"()]', "", expression).lower()
 
 
+def _normalize_default(default):
+    """Normalize PostgreSQL's displayed default expression for allowlist checks."""
+    if default is None:
+        return None
+    value = default.strip().lower()
+    while value.startswith("(") and value.endswith(")"):
+        value = value[1:-1].strip()
+    value = re.sub(
+        r"::(?:smallint|integer|bigint|jsonb|character varying|text|timestamp with time zone)",
+        "",
+        value,
+    ).strip()
+    if re.fullmatch(r"'[-+]?\d+'", value):
+        value = value[1:-1]
+    elif re.fullmatch(r"'\{\}'", value):
+        value = "{}"
+    return value
+
+
+def _compatible_default(field, actual_default):
+    """Accept no server default or a narrowly recognized equivalent of model default."""
+    actual = _normalize_default(actual_default)
+    if actual is None:
+        return True
+
+    if getattr(field, "auto_now", False) or getattr(field, "auto_now_add", False):
+        return actual in {"now()", "current_timestamp", "transaction_timestamp()"}
+
+    if not field.has_default():
+        return False
+
+    model_default = field.get_default()
+    if isinstance(model_default, dict):
+        expected = "{}"
+    elif isinstance(model_default, (int, float)) and not isinstance(model_default, bool):
+        expected = str(model_default)
+    else:
+        return False
+    return actual == expected
+
+
+def _positive_check_minimum(expression, column):
+    """Return the enforced integer lower bound for a simple positive-field CHECK."""
+    normalized = _normalize_check(expression)
+    match = re.fullmatch(rf"{re.escape(column.lower())}(>=|>|=)(-?\d+)", normalized)
+    if not match:
+        return None
+    operator, raw_value = match.groups()
+    value = int(raw_value)
+    if operator == ">=":
+        return value
+    if operator == ">":
+        return value + 1
+    return value if column == "id" and value == 1 else None
+
+
+def _validate_checks(table_name, model, check_definitions):
+    """Validate required positive checks while allowing known, safe strengthening."""
+    requirements = {}
+    allowed_minima = {}
+    for field in model._meta.local_fields:
+        if field.get_internal_type() not in {
+            "PositiveSmallIntegerField", "PositiveIntegerField", "PositiveBigIntegerField",
+        }:
+            continue
+        column = field.column.lower()
+        requirements[column] = 0
+        minima = {0}
+        if field.has_default() and isinstance(field.get_default(), int):
+            minima.add(field.get_default())
+        allowed_minima[column] = minima
+
+    if not requirements:
+        return [] if not check_definitions else [
+            f"{table_name}: unexpected check constraints {check_definitions}"
+        ]
+
+    errors = []
+    covered = set()
+    rejected = []
+    for definition in check_definitions:
+        normalized = _normalize_check(definition)
+        column = next(
+            (candidate for candidate in requirements if normalized.startswith(candidate)),
+            None,
+        )
+        if column is None:
+            rejected.append(definition)
+            continue
+        minimum = _positive_check_minimum(definition, column)
+        if minimum not in allowed_minima[column]:
+            rejected.append(definition)
+            continue
+        covered.add(column)
+
+    missing = sorted(set(requirements) - covered)
+    if rejected or missing:
+        errors.append(
+            f"{table_name}: check constraints differ; expected checks enforcing "
+            f"minimums {requirements} (or approved stricter defaults), "
+            f"found {check_definitions}; missing coverage {missing}; "
+            f"unrecognized/weaker checks {rejected}"
+        )
+    return errors
+
+
 def _validate_table(schema_name, model):
     table_name = model._meta.db_table
     if not _table_exists(schema_name, table_name):
@@ -100,9 +205,10 @@ def _validate_table(schema_name, model):
                 f"{table_name}.{column}: expected max length {field.max_length}, "
                 f"found {description.internal_size}"
             )
-        if description.default is not None:
+        if not _compatible_default(field, description.default):
             errors.append(
-                f"{table_name}.{column}: unexpected database default {description.default!r}"
+                f"{table_name}.{column}: unexpected or incompatible database default "
+                f"{description.default!r}"
             )
 
     primary_keys = [
@@ -115,11 +221,6 @@ def _validate_table(schema_name, model):
             f"found {[item.get('columns') for item in primary_keys]}"
         )
 
-    expected_checks = Counter(
-        _normalize_check(check)
-        for field in model._meta.local_fields
-        if (check := field.db_check(connection)) is not None
-    )
     with connection.cursor() as cursor:
         cursor.execute(
             """
@@ -135,12 +236,8 @@ def _validate_table(schema_name, model):
             """,
             [schema_name, table_name],
         )
-        actual_checks = Counter(_normalize_check(row[0]) for row in cursor.fetchall())
-    if actual_checks != expected_checks:
-        errors.append(
-            f"{table_name}: check constraints differ; expected "
-            f"{sorted(expected_checks.elements())}, found {sorted(actual_checks.elements())}"
-        )
+        actual_checks = [row[0] for row in cursor.fetchall()]
+    errors.extend(_validate_checks(table_name, model, actual_checks))
 
     non_primary_indexes_or_constraints = [
         name for name, item in constraints.items()

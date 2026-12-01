@@ -4,14 +4,16 @@ import tempfile
 import uuid
 from contextlib import contextmanager, nullcontext
 from datetime import timedelta
+from io import StringIO
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from django.contrib.auth import get_user_model
 from django.conf import settings
 from django.core.cache import cache
+from django.core.management import call_command
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.db import IntegrityError, connection
+from django.db import IntegrityError, connection, transaction
 from django.db.migrations.executor import MigrationExecutor
 from django.db.migrations.recorder import MigrationRecorder
 from django_tenants.utils import schema_context
@@ -153,6 +155,22 @@ class TimetableMigrationRecoveryTests(TransactionTestCase):
             for model_name in model_names:
                 schema_editor.create_model(self.models[model_name])
 
+    def _replace_checks(self, table_name, definitions):
+        quoted_table = connection.ops.quote_name(table_name)
+        with connection.cursor() as cursor:
+            constraints = connection.introspection.get_constraints(cursor, table_name)
+            for name, item in constraints.items():
+                if item.get("check"):
+                    cursor.execute(
+                        f"ALTER TABLE {quoted_table} DROP CONSTRAINT "
+                        f"{connection.ops.quote_name(name)}"
+                    )
+            for index, definition in enumerate(definitions):
+                name = connection.ops.quote_name(f"tt_recovery_check_{index}")
+                cursor.execute(
+                    f"ALTER TABLE {quoted_table} ADD CONSTRAINT {name} CHECK ({definition})"
+                )
+
     def _record_data(self, *, include_state=True):
         source_model = self.models["FounderTimetableSource"]
         source_model.objects.create(
@@ -167,6 +185,28 @@ class TimetableMigrationRecoveryTests(TransactionTestCase):
                 state={"cohort": "BAE (65)", "schedules": [{"id": "lesson-1"}]},
                 source_version=9,
                 revision=12,
+            )
+
+    def test_compatible_public_tables_with_history_at_0006_are_adopted(self):
+        with schema_context("public"):
+            recorder = MigrationRecorder(connection)
+            self.assertIn(PREVIOUS_TIMETABLE_MIGRATION, recorder.applied_migrations())
+            self.assertIn(TIMETABLE_MIGRATION, recorder.applied_migrations())
+            self.models["FounderTimetableSource"].objects.create(
+                id=1,
+                file="system/timetables/public-source.xlsx",
+                original_filename="public-source.xlsx",
+                version=4,
+            )
+            recorder.Migration.objects.filter(
+                app=TIMETABLE_MIGRATION[0], name=TIMETABLE_MIGRATION[1],
+            ).delete()
+
+            self.assertEqual(reconcile_timetable_schema("public"), "adopted")
+            self.assertIn(TIMETABLE_MIGRATION, recorder.applied_migrations())
+            self.assertEqual(
+                self.models["FounderTimetableSource"].objects.get(pk=1).file.name,
+                "system/timetables/public-source.xlsx",
             )
 
     def test_fresh_schema_is_left_for_normal_migration_and_creates_both_tables(self):
@@ -196,6 +236,183 @@ class TimetableMigrationRecoveryTests(TransactionTestCase):
         self.assertEqual(source.version, 9)
         self.assertEqual(state.state["schedules"][0]["id"], "lesson-1")
         self.assertEqual(state.revision, 12)
+
+    def test_compatible_defaults_and_stronger_checks_preserve_existing_rows(self):
+        self._create_tables("FounderTimetableSource", "TenantTimetableState")
+        self._replace_checks(
+            "core_foundertimetablesource",
+            ("id = 1", "version >= 1"),
+        )
+        self._replace_checks(
+            "core_tenanttimetablestate",
+            ("id = 1", "source_version >= 0", "revision >= 1"),
+        )
+        with connection.cursor() as cursor:
+            cursor.execute(
+                'ALTER TABLE "core_foundertimetablesource" '
+                "ALTER COLUMN id SET DEFAULT 1, "
+                "ALTER COLUMN version SET DEFAULT 1, "
+                "ALTER COLUMN uploaded_at SET DEFAULT now()"
+            )
+            cursor.execute(
+                'ALTER TABLE "core_tenanttimetablestate" '
+                "ALTER COLUMN id SET DEFAULT 1, "
+                "ALTER COLUMN state SET DEFAULT '{}'::jsonb, "
+                "ALTER COLUMN source_version SET DEFAULT 0, "
+                "ALTER COLUMN revision SET DEFAULT 1, "
+                "ALTER COLUMN updated_at SET DEFAULT now()"
+            )
+            cursor.execute(
+                'INSERT INTO "core_foundertimetablesource" (file, original_filename) '
+                "VALUES (%s, %s)",
+                ["system/timetables/production-source.xlsx", "production-source.xlsx"],
+            )
+            cursor.execute('INSERT INTO "core_tenanttimetablestate" (id) VALUES (1)')
+
+        self.assertEqual(reconcile_timetable_schema(self.schema_name), "adopted")
+
+        source = self.models["FounderTimetableSource"].objects.get(pk=1)
+        state = self.models["TenantTimetableState"].objects.get(pk=1)
+        self.assertEqual(source.file.name, "system/timetables/production-source.xlsx")
+        self.assertEqual(source.original_filename, "production-source.xlsx")
+        self.assertEqual(source.version, 1)
+        self.assertIsNotNone(source.uploaded_at)
+        self.assertEqual(state.state, {})
+        self.assertEqual(state.source_version, 0)
+        self.assertEqual(state.revision, 1)
+        self.assertIsNotNone(state.updated_at)
+        self.assertIn(TIMETABLE_MIGRATION, MigrationRecorder(connection).applied_migrations())
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                self.models["FounderTimetableSource"].objects.create(
+                    id=2,
+                    file="system/timetables/should-not-be-a-second-row.xlsx",
+                    original_filename="should-not-be-a-second-row.xlsx",
+                )
+
+        with connection.cursor() as cursor:
+            definitions = []
+            for table_name in ("core_foundertimetablesource", "core_tenanttimetablestate"):
+                cursor.execute(
+                    "SELECT pg_get_constraintdef(c.oid) FROM pg_catalog.pg_constraint c "
+                    "JOIN pg_catalog.pg_class t ON t.oid = c.conrelid "
+                    "JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace "
+                    "WHERE n.nspname = %s AND t.relname = %s AND c.contype = 'c'",
+                    [self.schema_name, table_name],
+                )
+                definitions.extend(row[0] for row in cursor.fetchall())
+        self.assertTrue(any("id = 1" in definition for definition in definitions))
+
+    def test_recovery_command_visits_public_and_every_registered_tenant(self):
+        tenant_schemas = ("tt_recovery_registry_a", "tt_recovery_registry_b")
+        with schema_context("public"):
+            for index, schema_name in enumerate(tenant_schemas):
+                CRTenant.objects.create(
+                    name=f"Recovery registry {index}",
+                    schema_name=schema_name,
+                    subdomain=f"recovery-registry-{index}",
+                    tenant_key=f"recoverykey{index:08d}",
+                )
+
+        with (
+            patch(
+                "core.management.commands.reconcile_timetable_migrations._schema_exists",
+                return_value=True,
+            ),
+            patch(
+                "core.management.commands.reconcile_timetable_migrations.reconcile_timetable_schema",
+                return_value="fresh",
+            ) as reconcile,
+        ):
+            call_command("reconcile_timetable_migrations", stdout=StringIO())
+
+        self.assertCountEqual(
+            [call.args[0] for call in reconcile.call_args_list],
+            ["public", *tenant_schemas],
+        )
+
+    def test_missing_core_0006_predecessor_with_unrecorded_0007_fails_closed(self):
+        self._create_tables("FounderTimetableSource", "TenantTimetableState")
+        self._record_data()
+        MigrationRecorder(connection).Migration.objects.filter(
+            app=PREVIOUS_TIMETABLE_MIGRATION[0],
+            name=PREVIOUS_TIMETABLE_MIGRATION[1],
+        ).delete()
+
+        with self.assertRaisesRegex(TimetableSchemaMismatch, "without the core.0006 predecessor"):
+            reconcile_timetable_schema(self.schema_name)
+
+        self.assertNotIn(TIMETABLE_MIGRATION, MigrationRecorder(connection).applied_migrations())
+        self.assertEqual(
+            self.models["FounderTimetableSource"].objects.get(pk=1).file.name,
+            "system/timetables/production-source.xlsx",
+        )
+
+    def test_wrong_column_type_is_rejected(self):
+        self._create_tables("FounderTimetableSource")
+        table_name = connection.ops.quote_name("core_foundertimetablesource")
+        with connection.cursor() as cursor:
+            constraints = connection.introspection.get_constraints(cursor, "core_foundertimetablesource")
+            version_checks = [
+                name for name, item in constraints.items()
+                if item.get("check") and "version" in name
+            ]
+            for name in version_checks:
+                cursor.execute(
+                    f"ALTER TABLE {table_name} DROP CONSTRAINT "
+                    f"{connection.ops.quote_name(name)}"
+                )
+            cursor.execute(
+                f"ALTER TABLE {table_name} ALTER COLUMN version TYPE text USING version::text"
+            )
+
+        with self.assertRaisesRegex(TimetableSchemaMismatch, "version: expected type IntegerField"):
+            reconcile_timetable_schema(self.schema_name)
+
+    def test_missing_primary_key_is_rejected(self):
+        self._create_tables("FounderTimetableSource")
+        table_name = connection.ops.quote_name("core_foundertimetablesource")
+        with connection.cursor() as cursor:
+            constraints = connection.introspection.get_constraints(cursor, "core_foundertimetablesource")
+            primary_key = next(name for name, item in constraints.items() if item.get("primary_key"))
+            cursor.execute(
+                f"ALTER TABLE {table_name} DROP CONSTRAINT {connection.ops.quote_name(primary_key)}"
+            )
+
+        with self.assertRaisesRegex(TimetableSchemaMismatch, "expected primary key on"):
+            reconcile_timetable_schema(self.schema_name)
+
+    def test_weaker_positive_check_is_rejected(self):
+        self._create_tables("FounderTimetableSource")
+        self._replace_checks(
+            "core_foundertimetablesource",
+            ("id >= 0", "version >= -1"),
+        )
+
+        with self.assertRaisesRegex(TimetableSchemaMismatch, "check constraints differ"):
+            reconcile_timetable_schema(self.schema_name)
+
+    def test_unrecognized_server_default_is_rejected(self):
+        self._create_tables("FounderTimetableSource")
+        with connection.cursor() as cursor:
+            cursor.execute(
+                'ALTER TABLE "core_foundertimetablesource" '
+                "ALTER COLUMN original_filename SET DEFAULT 'unexpected'"
+            )
+
+        with self.assertRaisesRegex(TimetableSchemaMismatch, "unexpected or incompatible database default"):
+            reconcile_timetable_schema(self.schema_name)
+
+    def test_unrecognized_check_constraint_is_rejected(self):
+        self._create_tables("FounderTimetableSource")
+        with connection.cursor() as cursor:
+            cursor.execute(
+                'ALTER TABLE "core_foundertimetablesource" '
+                "ADD CONSTRAINT tt_recovery_unexpected CHECK (version <= 100)"
+            )
+
+        with self.assertRaisesRegex(TimetableSchemaMismatch, "check constraints differ"):
+            reconcile_timetable_schema(self.schema_name)
 
     def test_mismatched_existing_table_fails_without_marking_or_rewriting_data(self):
         table_name = connection.ops.quote_name("core_foundertimetablesource")
