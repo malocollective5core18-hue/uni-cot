@@ -107,8 +107,12 @@ class PrivateWorkbookCloudinaryStorage(RawMediaCloudinaryStorage):
         filename = PurePosixPath(name.replace('\\', '/')).name
         if not filename or not PurePosixPath(filename).suffix:
             raise ValueError('Workbook storage requires a file extension.')
+        extension = PurePosixPath(filename).suffix.lower()
+        # The FileField column is varchar(100). Keep Cloudinary's internal key
+        # bounded independently of the user-supplied filename; the original
+        # filename is stored in FounderTimetableSource.original_filename.
         public_id = self._prepend_prefix(
-            f'{self.PRIVATE_FOLDER}/{uuid4().hex}/{filename}'
+            f'{self.PRIVATE_FOLDER}/{uuid4().hex}{extension}'
         )
         result = cloudinary.uploader.upload(
             content,
@@ -123,7 +127,6 @@ class PrivateWorkbookCloudinaryStorage(RawMediaCloudinaryStorage):
         stored_id = result.get('public_id')
         if not stored_id:
             raise IOError('Cloudinary did not return a workbook asset identifier.')
-        extension = PurePosixPath(filename).suffix.lower()
         if not PurePosixPath(stored_id).suffix:
             stored_id += extension
         return stored_id

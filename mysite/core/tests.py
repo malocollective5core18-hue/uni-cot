@@ -292,6 +292,26 @@ class PrivateWorkbookStorageTests(SimpleTestCase):
             self.assertTrue(storage.delete('system/timetables/legacy'))
         legacy_delete.assert_called_once_with('system/timetables/legacy')
 
+    def test_cloudinary_key_fits_the_founder_file_field_for_long_original_names(self):
+        storage = PrivateWorkbookCloudinaryStorage()
+        long_filename = 'First Semester Teaching Timetable_2026_2027_Second Draft.xlsx'
+        with patch('core.storage.cloudinary.uploader.upload', side_effect=lambda _content, **kwargs: {
+            'public_id': kwargs['public_id'],
+        }) as upload:
+            stored_name = storage._save(
+                f'system/timetables/{long_filename}',
+                SimpleUploadedFile(long_filename, b'xlsx'),
+            )
+
+        upload.assert_called_once()
+        self.assertTrue(stored_name.endswith('.xlsx'))
+        self.assertTrue(PrivateWorkbookCloudinaryStorage.is_private_workbook(stored_name))
+        self.assertLessEqual(
+            len(stored_name),
+            FounderTimetableSource._meta.get_field('file').max_length,
+        )
+        self.assertNotIn(long_filename, stored_name)
+
 
 class TimetableMigrationRecoveryTests(TransactionTestCase):
     """Exercise migration recovery against real PostgreSQL schemas and tables."""
@@ -2058,7 +2078,7 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
             with assert_application_queries(self, application_queries=3, schema_switches=3):
                 response = views.timetable(request)
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, 'class="timetable-manager real-tenant"')
+        self.assertContains(response, 'class="timetable-component timetable-manager real-tenant"')
         self.assertContains(response, 'id="managerCohortNav"')
         self.assertContains(response, 'id="publishTimetableBtn"')
         self.assertContains(response, 'let OWNER_SETUP_MODE = true;')
@@ -2433,7 +2453,7 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
         request.user = user
         request.tenant = SimpleNamespace(schema_name='public')
         with schema_context('public'):
-            with self.assertNumQueries(4):
+            with assert_application_queries(self, application_queries=4, schema_switches=4):
                 response = views.api_founder_timetable_source(request)
         self.assertEqual(response.status_code, 200)
         self.assertIsNone(json.loads(response.content)['data'])
@@ -2451,7 +2471,8 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
             workbook.active.append(['NATIONAL INSTITUTE OF TRANSPORT'])
             workbook.create_sheet('Lecturer').append(['Lecturer-only data'])
             workbook.save(workbook_bytes)
-            upload = SimpleUploadedFile('replacement.xlsx', workbook_bytes.getvalue())
+            long_filename = 'First Semester Teaching Timetable_2026_2027_Second Draft.xlsx'
+            upload = SimpleUploadedFile(long_filename, workbook_bytes.getvalue())
             request = RequestFactory().post('/api/founder/timetable-source/', {
                 'file': upload,
                 'student_sheet_name': 'students',
@@ -2459,21 +2480,29 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
             request.user = user
             request.tenant = SimpleNamespace(schema_name='public')
             stored_workbook = {}
-            def capture_reduced_upload(_storage, name, content):
+            def capture_reduced_upload(content, **kwargs):
                 stored_workbook['bytes'] = content.read()
                 content.seek(0)
-                stored_workbook['name'] = name
-                return 'media/private_workbooks/test/replacement.xlsx'
+                stored_workbook['cloudinary_public_id'] = kwargs['public_id']
+                return {'public_id': kwargs['public_id']}
 
-            with patch.object(PrivateWorkbookCloudinaryStorage, '_save', new=capture_reduced_upload):
+            with patch('core.storage.cloudinary.uploader.upload', side_effect=capture_reduced_upload):
                 with schema_context('public'):
-                    with assert_application_queries(self, application_queries=3, schema_switches=3):
+                    with assert_application_queries(self, application_queries=5, schema_switches=5):
                         response = views.api_founder_timetable_source(request)
             self.assertEqual(response.status_code, 200)
             from openpyxl import load_workbook
             reduced = load_workbook(BytesIO(stored_workbook['bytes']), read_only=True, data_only=True)
             self.assertEqual(reduced.sheetnames, ['students'])
             reduced.close()
+            with schema_context('public'):
+                saved_source = FounderTimetableSource.objects.get(pk=1)
+                self.assertEqual(saved_source.original_filename, long_filename)
+                self.assertEqual(saved_source.file.name, stored_workbook['cloudinary_public_id'])
+                self.assertLessEqual(
+                    len(saved_source.file.name),
+                    FounderTimetableSource._meta.get_field('file').max_length,
+                )
         self.assertGreater(json.loads(response.content)['data']['version'], 8)
         self.assertEqual(json.loads(response.content)['data']['student_sheet_name'], 'students')
         self.assertEqual(json.loads(response.content)['processing']['worksheet_count_before'], 2)
