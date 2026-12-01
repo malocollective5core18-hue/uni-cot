@@ -1056,6 +1056,35 @@ def _api_owner_timetable_catalogue(request):
             matching.append(item)
     matching.sort(key=lambda item: (item['cohort'].casefold(), item['code'].casefold(), item['title'].casefold()))
 
+    matching_cohorts = {_normalized_timetable_identity(item['cohort']) for item in matching}
+    cohort_suggestions = []
+    all_courses = indexed.get('courses', [])
+    for cohort_key in sorted(matching_cohorts):
+        cohort_courses = [
+            item for item in all_courses
+            if _normalized_timetable_identity(item.get('cohort')) == cohort_key
+        ]
+        cohort_courses.sort(key=lambda item: (item['code'].casefold(), item['title'].casefold()))
+        if not cohort_courses:
+            continue
+        module_rows = []
+        total_entries = 0
+        for item in cohort_courses:
+            availability = item.get('availability', [])
+            total_entries += len(availability)
+            module_rows.append({
+                'code': item['code'],
+                'title': item['title'],
+                'availability_count': len(availability),
+                'availability': availability[:4],
+            })
+        cohort_suggestions.append({
+            'cohort': cohort_courses[0]['cohort'],
+            'modules': module_rows,
+            'module_count': len(module_rows),
+            'availability_count': total_entries,
+        })
+
     include_state = not query or request.GET.get('with_state') == '1'
     configuration_available = True if include_state else None
     configuration_error = None
@@ -1111,6 +1140,8 @@ def _api_owner_timetable_catalogue(request):
         'configuration_available': configuration_available,
         'configuration_error': configuration_error,
         'total_matches': len(matching),
+        'total_cohorts': len(cohort_suggestions),
+        'cohort_suggestions': cohort_suggestions,
         'courses': [{
             'cohort': item['cohort'],
             'code': item['code'],
@@ -1129,7 +1160,7 @@ def _api_owner_timetable_catalogue(request):
 
 @require_http_methods(['PUT'])
 def api_owner_timetable_configuration(request):
-    """Save and publish one validated course/cohort timetable to this tenant."""
+    """Save and publish a validated cohort timetable, preserving legacy module requests."""
     tenant = getattr(request, 'tenant', None)
     from service.views import _has_owner_admin_access
     if not tenant or getattr(tenant, 'schema_name', None) in {None, '', 'public'} or not _has_owner_admin_access(request, tenant):
@@ -1149,11 +1180,12 @@ def api_owner_timetable_configuration(request):
         cohort = str(body.get('cohort') or '').strip()
         code = str(body.get('code') or '').strip()
         title = str(body.get('title') or '').strip()
+        cohort_only_selection = not code and not title
         if isinstance(body.get('source_version'), bool) or isinstance(body.get('expected_revision'), bool):
             raise ValueError('Boolean values are not valid revisions.')
         source_version = int(body.get('source_version'))
         expected_revision = int(body.get('expected_revision'))
-        if not cohort or not code or not title or source_version < 1 or expected_revision < 0:
+        if (not cohort or bool(code) != bool(title) or source_version < 1 or expected_revision < 0):
             raise ValueError('Required course identity or revision is invalid.')
     except (json.JSONDecodeError, UnicodeDecodeError, TypeError, ValueError) as error:
         return _timetable_diagnostic_response(
@@ -1182,11 +1214,20 @@ def api_owner_timetable_configuration(request):
             409, source_version=source['version'],
         )
 
-    wanted = tuple(_normalized_timetable_identity(value) for value in (cohort, code, title))
-    selected = next((item for item in indexed.get('courses', []) if tuple(
-        _normalized_timetable_identity(item.get(key)) for key in ('cohort', 'code', 'title')
-    ) == wanted), None)
-    if not selected or not selected.get('schedules'):
+    if cohort_only_selection:
+        selected_courses = [
+            item for item in indexed.get('courses', [])
+            if _normalized_timetable_identity(item.get('cohort')) == _normalized_timetable_identity(cohort)
+            and item.get('schedules')
+        ]
+        wanted = (_normalized_timetable_identity(cohort),)
+    else:
+        wanted = tuple(_normalized_timetable_identity(value) for value in (cohort, code, title))
+        selected = next((item for item in indexed.get('courses', []) if tuple(
+            _normalized_timetable_identity(item.get(key)) for key in ('cohort', 'code', 'title')
+        ) == wanted), None)
+        selected_courses = [selected] if selected and selected.get('schedules') else []
+    if not selected_courses:
         return _timetable_diagnostic_response(
             request, 'save_and_publish', 'COURSE_NOT_IN_SOURCE',
             'That course is no longer present in the student timetable. Refresh the catalogue. Your previous configuration is unchanged.',
@@ -1223,10 +1264,15 @@ def api_owner_timetable_configuration(request):
                     'code': existing[0].get('code', '') if existing and isinstance(existing[0], dict) else '',
                     'title': existing[0].get('title', '') if existing and isinstance(existing[0], dict) else '',
                 }
-            same_course = tuple(
-                _normalized_timetable_identity(previous_selection.get(key))
-                for key in ('cohort', 'code', 'title')
-            ) == wanted
+            if cohort_only_selection:
+                same_course = (
+                    _normalized_timetable_identity(previous_selection.get('cohort')) == wanted[0]
+                )
+            else:
+                same_course = tuple(
+                    _normalized_timetable_identity(previous_selection.get(key))
+                    for key in ('cohort', 'code', 'title')
+                ) == wanted
             prior_schedules = previous.get('schedules', []) if isinstance(previous.get('schedules'), list) else []
             previous_by_identity = {}
             if same_course and state_row.source_version == source_version:
@@ -1243,7 +1289,11 @@ def api_owner_timetable_configuration(request):
                     previous_by_identity[identity] = item
 
             published_schedules = []
-            for schedule in selected['schedules']:
+            for schedule in (
+                schedule
+                for selected_item in selected_courses
+                for schedule in selected_item['schedules']
+            ):
                 identity = (
                     _normalized_timetable_identity(schedule.get('cohort')),
                     _normalized_timetable_identity(schedule.get('code')),
@@ -1269,15 +1319,21 @@ def api_owner_timetable_configuration(request):
                 for item in published_schedules
                 if item.get('venue')
             })
+            configured_course = {
+                'cohort': selected_courses[0]['cohort'],
+                'code': selected_courses[0]['code'],
+                'title': selected_courses[0]['title'],
+            }
+            if cohort_only_selection:
+                configured_course['modules'] = [
+                    {'code': item['code'], 'title': item['title']}
+                    for item in selected_courses
+                ]
             new_state = {
                 'institutionTitle': str(indexed.get('institution_title') or '')[:255],
                 'sourceLabel': str(source['filename'] or 'Founder timetable')[:255],
-                'cohort': selected['cohort'][:100],
-                'configured_course': {
-                    'cohort': selected['cohort'],
-                    'code': selected['code'],
-                    'title': selected['title'],
-                },
+                'cohort': selected_courses[0]['cohort'][:100],
+                'configured_course': configured_course,
                 'schedules': published_schedules,
                 'venues': venues[:500],
                 'lastSundayReview': previous.get('lastSundayReview') if same_course else None,

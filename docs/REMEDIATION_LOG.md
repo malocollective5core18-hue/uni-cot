@@ -1,5 +1,13 @@
 # Remediation Log
 
+## Group owner timetable suggestions by course cohort (2026-12-02)
+
+- Finding: The search API returns one row for each module in a cohort, so the owner dashboard repeated the same course name for every matching subject. Picking a row published only that one module's schedule, rather than the complete timetable represented by the course name.
+- Change: Added an additive `cohort_suggestions` response containing one group per matched cohort and all source modules for that cohort; kept the existing flat `courses` response intact. The dashboard now shows one card per cohort, lists all module codes and names, and submits the cohort selection. The configuration API validates that cohort against the uploaded source and publishes all of its module schedules. Existing requests specifying a single cohort/code/title still publish that module as before.
+- Files touched: `mysite/core/views.py`, `templates/owner_dashboard.html`, `mysite/core/tests.py`, `mysite/service/tests.py`, `docs/REMEDIATION_LOG.md`.
+- Before/after evidence: Added tests verifying a module-code search yields one course card containing all module codes for that cohort, a cohort-only save publishes all validated module schedules, and unknown cohort names are rejected. The focused suggestion/catalogue/tenant-routing group passes (28 tests). Compile, Django system check, deploy check, migration dry run, and `git diff --check` pass; deploy check reports 5 existing security warnings and migration dry run finds no model changes. PostgreSQL-backed integration cases and the full suite cannot run because the local PostgreSQL service is unavailable.
+- Remaining risk: The cohort grouping and save path still need PostgreSQL-backed integration verification and live Render/BCIT confirmation. The API keeps legacy flat results and single-module saves available for older clients.
+
 ## Make course suggestions lead with the timetable cohort name (2026-12-02)
 
 - Finding: Owner course search suggestions led with the matched subject module code and name, while the timetable cohort/program name (for example, CICT or BCIT) appeared as secondary metadata. Searching by a module therefore made the result look like a subject selection instead of the course timetable it belongs to.

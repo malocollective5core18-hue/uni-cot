@@ -21,13 +21,14 @@ class OwnerCourseSuggestionDisplayTests(SimpleTestCase):
     def test_suggestions_lead_with_timetable_cohort_and_keep_matched_module_details(self):
         template = (settings.BASE_DIR / "templates" / "owner_dashboard.html").read_text()
         results_renderer = template[
-            template.index("function renderOwnerCourseResults(courses){"):
+            template.index("function renderOwnerCourseResults(cohorts){"):
             template.index("function renderSelectedCourse(){")
         ]
 
-        self.assertIn('button.innerHTML = "<strong>" + escapeHtml(course.cohort) + "</strong><small>"', results_renderer)
-        self.assertIn('escapeHtml(course.code) + " — " + escapeHtml(course.title)', results_renderer)
-        self.assertNotIn('"<strong>" + escapeHtml(course.code)', results_renderer)
+        self.assertIn('button.innerHTML = "<strong>" + escapeHtml(course.cohort) + "</strong><small>Modules: "', results_renderer)
+        self.assertIn('course.modules || []', results_renderer)
+        self.assertIn('groupOwnerCourseResults(courses)', template)
+        self.assertIn('cohort:selectedCourse.cohort,', template)
 
 
 @override_settings(

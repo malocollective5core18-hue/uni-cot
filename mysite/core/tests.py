@@ -701,6 +701,95 @@ class OwnerCourseCatalogueEndpointFailureTests(SimpleTestCase):
             self.assertEqual(response.status_code, 404)
             self.assertEqual(payload['error_code'], 'CATALOGUE_TENANT_MISMATCH')
 
+    def test_catalogue_groups_all_modules_under_the_matching_cohort(self):
+        indexed = {'institution_title': 'NIT', 'courses': [
+            {'cohort': 'CICT (140)', 'code': 'ITT 05108', 'title': 'Computer Maintenance',
+             'availability': [{'day': 'Wednesday', 'time': '11:00–13:00', 'venue': 'Lab 1'}], 'schedules': []},
+            {'cohort': 'CICT (140)', 'code': 'ITT 05109', 'title': 'Computer Networking',
+             'availability': [{'day': 'Thursday', 'time': '09:00–11:00', 'venue': 'Lab 2'}], 'schedules': []},
+            {'cohort': 'BCIT (120)', 'code': 'ITT 05108', 'title': 'Computer Maintenance',
+             'availability': [{'day': 'Friday', 'time': '11:00–13:00', 'venue': 'Lab 3'}], 'schedules': []},
+        ]}
+        request = self._request('/api/timetable/catalogue/?q=ITT%2005109')
+        with patch('service.views._has_owner_admin_access', return_value=True), patch.object(
+            views, '_read_owner_course_catalogue', return_value=(self.source, indexed)
+        ):
+            response = views.api_owner_timetable_catalogue(request)
+
+        payload = json.loads(response.content)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(payload['total_cohorts'], 1)
+        self.assertEqual(payload['cohort_suggestions'][0]['cohort'], 'CICT (140)')
+        self.assertEqual(
+            {module['code'] for module in payload['cohort_suggestions'][0]['modules']},
+            {'ITT 05108', 'ITT 05109'},
+        )
+
+    def test_cohort_configuration_publishes_all_modules_without_weakening_validation(self):
+        from contextlib import nullcontext
+
+        indexed = {'institution_title': 'NIT', 'courses': [
+            {'cohort': 'CICT (140)', 'code': 'ITT 05108', 'title': 'Computer Maintenance',
+             'schedules': [{'id': 's1', 'cohort': 'CICT (140)', 'code': 'ITT 05108', 'title': 'Computer Maintenance',
+                            'day': 'Wednesday', 'startSlot': 4, 'duration': 2, 'venue': 'Lab 1'}]},
+            {'cohort': 'CICT (140)', 'code': 'ITT 05109', 'title': 'Computer Networking',
+             'schedules': [{'id': 's2', 'cohort': 'CICT (140)', 'code': 'ITT 05109', 'title': 'Computer Networking',
+                            'day': 'Thursday', 'startSlot': 2, 'duration': 2, 'venue': 'Lab 2'}]},
+        ]}
+        request = RequestFactory().put(
+            '/api/timetable/configuration/',
+            data=json.dumps({'cohort': 'CICT (140)', 'source_version': 12, 'expected_revision': 1}),
+            content_type='application/json',
+        )
+        request.tenant = self.tenant
+        request.session = {'service_user': {'user_type': 'owner', 'owner_id': self.tenant.owner_id}}
+
+        source_query = Mock()
+        source_query.values_list.return_value.first.return_value = 12
+        state_row = SimpleNamespace(
+            state={'schedules': [], 'published': False}, revision=1, source_version=12, save=Mock()
+        )
+        tenant_state_lock = Mock()
+        tenant_state_lock.get_or_create.return_value = (state_row, False)
+        with patch('service.views._has_owner_admin_access', return_value=True), patch.object(
+            views, '_read_owner_course_catalogue', return_value=(self.source, indexed)
+        ), patch.object(views.transaction, 'atomic', return_value=nullcontext()), patch.object(
+            views, 'schema_context', return_value=nullcontext()
+        ), patch.object(
+            views.FounderTimetableSource.objects, 'select_for_update', return_value=Mock(filter=Mock(return_value=source_query))
+        ), patch.object(
+            views.TenantTimetableState.objects, 'select_for_update', return_value=tenant_state_lock
+        ):
+            response = views.api_owner_timetable_configuration(request)
+
+        payload = json.loads(response.content)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(payload['schedule_count'], 2)
+        self.assertEqual(state_row.state['configured_course']['cohort'], 'CICT (140)')
+        self.assertEqual(len(state_row.state['configured_course']['modules']), 2)
+        self.assertEqual({item['code'] for item in state_row.state['schedules']}, {'ITT 05108', 'ITT 05109'})
+        state_row.save.assert_called_once()
+
+    def test_cohort_configuration_rejects_unknown_timetable_titles(self):
+        request = RequestFactory().put(
+            '/api/timetable/configuration/',
+            data=json.dumps({'cohort': 'NOT A REAL COURSE', 'source_version': 12, 'expected_revision': 1}),
+            content_type='application/json',
+        )
+        request.tenant = self.tenant
+        request.session = {'service_user': {'user_type': 'owner', 'owner_id': self.tenant.owner_id}}
+        indexed = {'institution_title': 'NIT', 'courses': [{
+            'cohort': 'CICT (140)', 'code': 'ITT 05108', 'title': 'Computer Maintenance',
+            'schedules': [{'id': 's1', 'cohort': 'CICT (140)', 'code': 'ITT 05108', 'title': 'Computer Maintenance'}],
+        }]}
+        with patch('service.views._has_owner_admin_access', return_value=True), patch.object(
+            views, '_read_owner_course_catalogue', return_value=(self.source, indexed)
+        ):
+            response = views.api_owner_timetable_configuration(request)
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(json.loads(response.content)['error_code'], 'COURSE_NOT_IN_SOURCE')
+
 
 class MigrationRecoveryStateTests(SimpleTestCase):
     def test_migration_recorder_mapping_is_normalized_to_applied_nodes(self):
@@ -2649,6 +2738,15 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
                     }],
                 },
                 {
+                    'cohort': 'CICT (65)', 'code': 'ITT 05109', 'title': 'Fundamentals of Computer Networking',
+                    'availability': [{'day': 'Tuesday', 'time': '09:00–11:00', 'venue': 'Room 3'}],
+                    'schedules': [{
+                        'id': 'imp-3', 'cohort': 'CICT (65)', 'code': 'ITT 05109',
+                        'title': 'Fundamentals of Computer Networking', 'lecturer': 'Dr Example',
+                        'day': 'Tuesday', 'startSlot': 2, 'duration': 2, 'venue': 'Room 3', 'status': None,
+                    }],
+                },
+                {
                     'cohort': 'BCIT (54)', 'code': 'BCIT 08101', 'title': 'Introduction to Computing',
                     'availability': [{'day': 'Tuesday', 'time': '08:00–10:00', 'venue': 'Room 2'}],
                     'schedules': [{
@@ -2662,10 +2760,10 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
 
     def test_owner_course_catalogue_search_matches_code_name_and_cohort(self):
         source, indexed = self._owner_course_catalogue_fixture()
-        for query, expected_cohorts in (
-            (' BCIT   08101 ', {'CICT (65)', 'BCIT (54)'}),
-            ('INTRODUCTION   TO COMPUTING', {'CICT (65)', 'BCIT (54)'}),
-            ('cict', {'CICT (65)'}),
+        for query, expected_cohorts, expected_matches in (
+            (' BCIT   08101 ', {'CICT (65)', 'BCIT (54)'}, 2),
+            ('INTRODUCTION   TO COMPUTING', {'CICT (65)', 'BCIT (54)'}, 2),
+            ('cict', {'CICT (65)'}, 2),
         ):
             request = RequestFactory().get('/api/timetable/catalogue/', {'q': query})
             request.tenant = self.tenant
@@ -2677,9 +2775,66 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
                     response = views.api_owner_timetable_catalogue(request)
             payload = json.loads(response.content)
             self.assertEqual(response.status_code, 200)
-            self.assertEqual(payload['total_matches'], len(expected_cohorts))
+            self.assertEqual(payload['total_matches'], expected_matches)
             self.assertEqual({course['cohort'] for course in payload['courses']}, expected_cohorts)
             self.assertTrue(payload['courses'][0]['availability'])
+
+    def test_search_suggests_one_cohort_with_all_its_modules(self):
+        source, indexed = self._owner_course_catalogue_fixture()
+        request = RequestFactory().get('/api/timetable/catalogue/', {'q': 'ITT 05109'})
+        request.tenant = self.tenant
+        request.session = {'service_user': {'user_type': 'owner', 'owner_id': self.owner.id}}
+        with patch('service.views._has_owner_admin_access', return_value=True), patch.object(
+            views, '_read_owner_course_catalogue', return_value=(source, indexed)
+        ), schema_context(self.tenant.schema_name):
+            with self.assertNumQueries(0):
+                response = views.api_owner_timetable_catalogue(request)
+
+        payload = json.loads(response.content)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(payload['total_cohorts'], 1)
+        self.assertEqual(len(payload['cohort_suggestions']), 1)
+        suggestion = payload['cohort_suggestions'][0]
+        self.assertEqual(suggestion['cohort'], 'CICT (65)')
+        self.assertEqual(
+            {module['code'] for module in suggestion['modules']},
+            {'BCIT 08101', 'ITT 05109'},
+        )
+
+    def test_owner_cohort_configuration_publishes_all_validated_modules(self):
+        source, indexed = self._owner_course_catalogue_fixture()
+        with schema_context('public'):
+            FounderTimetableSource.objects.update_or_create(
+                pk=1,
+                defaults={'file': 'system/timetables/students.xlsx', 'original_filename': 'students.xlsx', 'version': 6},
+            )
+        with schema_context(self.tenant.schema_name):
+            TenantTimetableState.objects.update_or_create(
+                pk=1,
+                defaults={'revision': 1, 'state': {'cohort': '', 'schedules': [], 'published': False}},
+            )
+        request = RequestFactory().put(
+            '/api/timetable/configuration/',
+            data=json.dumps({'cohort': 'CICT (65)', 'source_version': 6, 'expected_revision': 1}),
+            content_type='application/json',
+        )
+        request.tenant = self.tenant
+        request.session = {'service_user': {'user_type': 'owner', 'owner_id': self.owner.id}}
+        with patch('service.views._has_owner_admin_access', return_value=True), patch.object(
+            views, '_read_owner_course_catalogue', return_value=(source, indexed)
+        ), schema_context(self.tenant.schema_name):
+            with self.assertNumQueries(5):
+                response = views.api_owner_timetable_configuration(request)
+            saved = TenantTimetableState.objects.get(pk=1)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(json.loads(response.content)['schedule_count'], 2)
+        self.assertEqual(saved.state['configured_course']['cohort'], 'CICT (65)')
+        self.assertEqual(len(saved.state['configured_course']['modules']), 2)
+        self.assertEqual(
+            {schedule['code'] for schedule in saved.state['schedules']},
+            {'BCIT 08101', 'ITT 05109'},
+        )
 
     def test_owner_course_configuration_saves_and_republishes_only_selected_course(self):
         source, indexed = self._owner_course_catalogue_fixture()
