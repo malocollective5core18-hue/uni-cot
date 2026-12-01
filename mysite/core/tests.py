@@ -4,7 +4,7 @@ import tempfile
 import uuid
 from contextlib import contextmanager, nullcontext
 from datetime import timedelta
-from io import StringIO
+from io import BytesIO, StringIO
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -76,6 +76,64 @@ class SessionConfigurationTests(SimpleTestCase):
         self.assertEqual(settings.SESSION_CACHE_ALIAS, 'default')
         self.assertFalse(settings.SESSION_SAVE_EVERY_REQUEST)
         self.assertEqual(settings.SESSION_COOKIE_AGE, 60 * 60 * 24 * 7)
+
+
+class FounderWorkbookValidationTests(SimpleTestCase):
+    def _upload(self, sheet_names, populated_sheet=None):
+        from openpyxl import Workbook
+
+        output = BytesIO()
+        workbook = Workbook()
+        workbook.active.title = sheet_names[0]
+        for sheet_name in sheet_names[1:]:
+            workbook.create_sheet(sheet_name)
+        if populated_sheet:
+            workbook[populated_sheet]['A1'] = 'NATIONAL INSTITUTE OF TRANSPORT'
+        workbook.save(output)
+        return SimpleUploadedFile('timetable.xlsx', output.getvalue())
+
+    def test_only_populated_student_sheet_is_accepted(self):
+        upload = self._upload(['students', 'Lecturer'], populated_sheet='students')
+        self.assertEqual(views._validate_student_timetable_workbook(upload, 'students'), 'students')
+
+    def test_lecturer_only_and_empty_student_sheets_are_rejected(self):
+        lecturer_only = self._upload(['Lecturer'], populated_sheet='Lecturer')
+        with self.assertRaisesRegex(ValueError, 'student'):
+            views._validate_student_timetable_workbook(lecturer_only, 'Lecturer')
+
+        empty_student = self._upload(['students', 'Lecturer'])
+        with self.assertRaisesRegex(ValueError, 'empty'):
+            views._validate_student_timetable_workbook(empty_student, 'students')
+
+    def test_multiple_student_sheet_candidates_require_explicit_choice(self):
+        upload = self._upload(['students draft', 'students final'], populated_sheet='students final')
+        with self.assertRaisesRegex(ValueError, 'Choose one'):
+            views._validate_student_timetable_workbook(upload, '')
+        self.assertEqual(
+            views._validate_student_timetable_workbook(upload, 'students final'),
+            'students final',
+        )
+
+    def test_corrupted_xlsx_is_rejected(self):
+        upload = SimpleUploadedFile('corrupt.xlsx', b'not a zip workbook')
+        with self.assertRaisesRegex(ValueError, 'valid, readable'):
+            views._validate_student_timetable_workbook(upload, 'students')
+
+    def test_upload_endpoint_returns_correlated_json_for_irrelevant_sheet_without_database_queries(self):
+        upload = self._upload(['Lecturer'], populated_sheet='Lecturer')
+        request = RequestFactory().post('/api/founder/timetable-source/', {
+            'file': upload,
+            'student_sheet_name': 'Lecturer',
+        })
+        request.user = get_user_model()(is_active=True, is_staff=True)
+        request.tenant = SimpleNamespace(schema_name='public')
+        wrapper, queries = capture_queries()
+        with wrapper:
+            response = views.api_founder_timetable_source(request)
+        self.assertEqual(queries, [])
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response['Content-Type'], 'application/json')
+        self.assertTrue(response['X-Request-ID'])
 
 
 class PrivateWorkbookStorageTests(SimpleTestCase):
@@ -765,6 +823,10 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
         self.assertIn('id="founderWorkbookReviewDialog"', founder)
         self.assertIn('id="founderWorkbookSheetList"', founder)
         self.assertIn('id="founderStudentSheetSelect"', founder)
+        self.assertIn('var selectableNames = namedStudentSheets;', founder)
+        self.assertIn("response.headers.get('content-type')", founder)
+        self.assertIn('id="founderWorkbookProgress"', founder)
+        self.assertIn('X-Request-ID', (settings.BASE_DIR / 'mysite/core/views.py').read_text())
         self.assertIn('.fc-upload-status.is-success', founder)
         self.assertIn('.fc-upload-status.is-error', founder)
         self.assertIn('Configure academic timetable', owner)
@@ -2127,6 +2189,7 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
             with self.assertNumQueries(4):
                 response = views.api_founder_timetable_source(request)
         self.assertEqual(response.status_code, 200)
+        self.assertTrue(response['X-Request-ID'])
 
     def test_tenant_staff_cannot_access_founder_timetable_source_api(self):
         request = RequestFactory().get('/api/founder/timetable-source/')
@@ -2159,7 +2222,14 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
             self.assertFalse(source.file)
 
         with tempfile.TemporaryDirectory() as media_root, override_settings(MEDIA_ROOT=media_root):
-            upload = SimpleUploadedFile('replacement.xlsx', b'workbook')
+            from openpyxl import Workbook
+            workbook_bytes = BytesIO()
+            workbook = Workbook()
+            workbook.active.title = 'students'
+            workbook.active.append(['NATIONAL INSTITUTE OF TRANSPORT'])
+            workbook.create_sheet('Lecturer').append(['Lecturer-only data'])
+            workbook.save(workbook_bytes)
+            upload = SimpleUploadedFile('replacement.xlsx', workbook_bytes.getvalue())
             request = RequestFactory().post('/api/founder/timetable-source/', {
                 'file': upload,
                 'student_sheet_name': 'students',
@@ -2176,6 +2246,36 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
         with schema_context('public'):
             saved_source = FounderTimetableSource.objects.get(pk=1)
             self.assertEqual(saved_source.student_sheet_name, 'students')
+
+    def test_founder_timetable_upload_rejects_missing_student_sheet_and_non_xlsx(self):
+        from openpyxl import Workbook
+
+        user = get_user_model()(is_active=True, is_staff=True, id=9002)
+        workbook_bytes = BytesIO()
+        workbook = Workbook()
+        workbook.active.title = 'Lecturer'
+        workbook.active.append(['Lecture schedule'])
+        workbook.save(workbook_bytes)
+        request = RequestFactory().post('/api/founder/timetable-source/', {
+            'file': SimpleUploadedFile('lecturers.xlsx', workbook_bytes.getvalue()),
+            'student_sheet_name': 'Lecturer',
+        })
+        request.user = user
+        request.tenant = SimpleNamespace(schema_name='public')
+        with schema_context('public'):
+            response = views.api_founder_timetable_source(request)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('Students worksheet', json.loads(response.content)['error'])
+        self.assertTrue(response['X-Request-ID'])
+
+        request = RequestFactory().post('/api/founder/timetable-source/', {
+            'file': SimpleUploadedFile('legacy.xls', b'not-an-xlsx'),
+            'student_sheet_name': 'students',
+        })
+        request.user = user
+        request.tenant = SimpleNamespace(schema_name='public')
+        response = views.api_founder_timetable_source(request)
+        self.assertEqual(response.status_code, 400)
 
     def test_tenant_users_api_rejects_member_and_other_tenant_owner_sessions(self):
         path = f"/t/{self.tenant.subdomain}/{self.tenant.id}/{self.tenant.tenant_key}/api/users/"

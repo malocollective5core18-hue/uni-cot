@@ -1,6 +1,8 @@
 import json
 import logging
 import re
+import uuid
+import zipfile
 from hashlib import sha256
 from datetime import datetime
 from pathlib import Path
@@ -732,6 +734,60 @@ def _founder_timetable_source_payload():
     }
 
 
+def _founder_timetable_json(request_id, payload, status=200):
+    response = JsonResponse(payload, status=status)
+    response['X-Request-ID'] = request_id
+    return response
+
+
+def _delete_old_timetable_source(storage, name, request_id):
+    """Best-effort cleanup after commit; never turn a committed save into a failure."""
+    try:
+        storage.delete(name)
+    except Exception:
+        logger.exception('Could not remove replaced timetable workbook; request_id=%s', request_id)
+
+
+def _validate_student_timetable_workbook(upload, selected_sheet_name):
+    """Validate an XLSX and confirm the selected non-empty student sheet exists."""
+    from openpyxl import load_workbook
+
+    try:
+        upload.seek(0)
+        with zipfile.ZipFile(upload) as archive:
+            if sum(member.file_size for member in archive.infolist()) > 250 * 1024 * 1024:
+                raise ValueError('The expanded workbook is too large to process safely.')
+            bad_member = archive.testzip()
+            if bad_member:
+                raise ValueError('The workbook archive is damaged.')
+        upload.seek(0)
+        workbook = load_workbook(upload, read_only=True, data_only=True)
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError('The uploaded file is not a valid, readable .xlsx workbook.') from exc
+    try:
+        student_sheets = [name for name in workbook.sheetnames if 'student' in name.casefold()]
+        if not student_sheets:
+            raise ValueError('The workbook must contain a worksheet with “student” in its name.')
+        if selected_sheet_name not in student_sheets:
+            if len(student_sheets) == 1:
+                selected_sheet_name = student_sheets[0]
+            else:
+                raise ValueError('Choose one of the student worksheets listed in the workbook.')
+        sheet = workbook[selected_sheet_name]
+        has_data = any(
+            any(value is not None and str(value).strip() for value in row)
+            for row in sheet.iter_rows(values_only=True)
+        )
+        if not has_data:
+            raise ValueError('The selected Students worksheet is empty.')
+        return selected_sheet_name
+    finally:
+        workbook.close()
+        upload.seek(0)
+
+
 @require_http_methods(['GET', 'PUT'])
 def api_timetable_state(request, *args, **kwargs):
     """Read the current tenant timetable; only its owner can save changes."""
@@ -1002,51 +1058,101 @@ def api_tenant_timetable_source_file(request):
 @require_http_methods(['GET', 'POST', 'DELETE'])
 def api_founder_timetable_source(request, *args, **kwargs):
     """Founder-only current XLSX source shared with all public timetable views."""
+    request_id = uuid.uuid4().hex
     if not is_public_founder_staff_request(request):
-        return JsonResponse({'success': False, 'error': 'Founder access required'}, status=403)
+        return _founder_timetable_json(request_id, {'success': False, 'error': 'Founder access required'}, status=403)
 
-    with schema_context('public'):
-        current = FounderTimetableSource.objects.filter(pk=1).first()
-        if request.method == 'GET':
-            return JsonResponse({'success': True, 'data': _founder_timetable_source_payload()})
+    if request.method == 'POST':
+        upload = request.FILES.get('file')
+        if not upload or not upload.name.lower().endswith('.xlsx'):
+            return _founder_timetable_json(request_id, {'success': False, 'error': 'Choose a valid Excel .xlsx workbook.'}, status=400)
+        if upload.size > 25 * 1024 * 1024:
+            return _founder_timetable_json(request_id, {'success': False, 'error': 'Timetable files must be 25 MB or smaller.'}, status=413)
+        student_sheet_name = request.POST.get('student_sheet_name', '').strip()
+        if len(student_sheet_name) > 100:
+            return _founder_timetable_json(request_id, {'success': False, 'error': 'The selected worksheet name is too long.'}, status=400)
+        try:
+            student_sheet_name = _validate_student_timetable_workbook(upload, student_sheet_name)
+        except ValueError as exc:
+            return _founder_timetable_json(request_id, {'success': False, 'error': str(exc)}, status=400)
 
-        if request.method == 'POST':
-            upload = request.FILES.get('file')
-            if not upload or not upload.name.lower().endswith(('.xlsx', '.xls')):
-                return JsonResponse({'success': False, 'error': 'Choose an Excel .xlsx or .xls file.'}, status=400)
-            if upload.size > 25 * 1024 * 1024:
-                return JsonResponse({'success': False, 'error': 'Timetable files must be 25 MB or smaller.'}, status=400)
-            student_sheet_name = request.POST.get('student_sheet_name', '').strip()
-            if len(student_sheet_name) > 100:
-                return JsonResponse({'success': False, 'error': 'The selected worksheet name is too long.'}, status=400)
-            old_name = current.file.name if current and current.file else None
-            if current is None:
-                current = FounderTimetableSource(pk=1, version=0)
-            current.original_filename = upload.name[:255]
-            current.student_sheet_name = student_sheet_name
-            current.uploaded_by_id = request.user.id
-            current.version = max(
-                (current.version or 0) + 1,
-                int(timezone.localdate().strftime('%Y%m%d')),
-            )
-            current.file = upload
-            current.save()
-            if old_name and old_name != current.file.name:
+        saved_name = None
+        storage = None
+        old_name = None
+        current = None
+        try:
+            with schema_context('public'), transaction.atomic():
+                current = FounderTimetableSource.objects.filter(pk=1).first()
+                old_name = current.file.name if current and current.file else None
+                if current is None:
+                    current = FounderTimetableSource(pk=1, version=0)
+                current.original_filename = upload.name[:255]
+                current.student_sheet_name = student_sheet_name
+                current.uploaded_by_id = request.user.id
+                current.version = max(
+                    (current.version or 0) + 1,
+                    int(timezone.localdate().strftime('%Y%m%d')),
+                )
+                current.file = upload
                 storage = current.file.storage
-                transaction.on_commit(lambda: storage.delete(old_name))
-            return JsonResponse({'success': True, 'data': _founder_timetable_source_payload()})
+                current.save()
+                saved_name = current.file.name
+                storage = current.file.storage
+                if old_name and old_name != saved_name:
+                    transaction.on_commit(lambda: _delete_old_timetable_source(storage, old_name, request_id))
+                payload = _founder_timetable_source_payload()
+            return _founder_timetable_json(request_id, {'success': True, 'data': payload})
+        except DatabaseError:
+            logger.exception('Founder timetable source database commit failed; request_id=%s', request_id)
+            if not saved_name and current and current.file and current.file._committed:
+                saved_name = current.file.name
+            if storage and saved_name and saved_name != old_name:
+                try:
+                    storage.delete(saved_name)
+                except Exception:
+                    logger.exception('Could not clean up uncommitted timetable workbook; request_id=%s', request_id)
+            return _founder_timetable_json(request_id, {
+                'success': False,
+                'error': f'The workbook could not be saved to the timetable record. The previous source remains active. Reference: {request_id}',
+            }, status=503)
+        except Exception:
+            logger.exception('Founder timetable source storage failed; request_id=%s', request_id)
+            if not saved_name and current and current.file and current.file._committed:
+                saved_name = current.file.name
+            if storage and saved_name and saved_name != old_name:
+                try:
+                    storage.delete(saved_name)
+                except Exception:
+                    logger.exception('Could not clean up failed timetable workbook; request_id=%s', request_id)
+            return _founder_timetable_json(request_id, {
+                'success': False,
+                'error': f'The workbook could not be stored. The previous source remains active. Reference: {request_id}',
+            }, status=502)
 
-        if current and current.file:
-            file_name = current.file.name
-            storage = current.file.storage
-            current.file = ''
-            current.original_filename = ''
-            current.student_sheet_name = ''
-            current.uploaded_by_id = None
-            current.version = (current.version or 0) + 1
-            current.save(update_fields=['file', 'original_filename', 'student_sheet_name', 'uploaded_by_id', 'version', 'uploaded_at'])
-            transaction.on_commit(lambda: storage.delete(file_name))
-    return JsonResponse({'success': True, 'data': None})
+    try:
+        with schema_context('public'):
+            current = FounderTimetableSource.objects.filter(pk=1).first()
+            if request.method == 'GET':
+                return _founder_timetable_json(request_id, {'success': True, 'data': _founder_timetable_source_payload()})
+
+            if current and current.file:
+                file_name = current.file.name
+                storage = current.file.storage
+                current.file = ''
+                current.original_filename = ''
+                current.student_sheet_name = ''
+                current.uploaded_by_id = None
+                current.version = (current.version or 0) + 1
+                with transaction.atomic():
+                    current.save(update_fields=['file', 'original_filename', 'student_sheet_name', 'uploaded_by_id', 'version', 'uploaded_at'])
+                    transaction.on_commit(lambda: _delete_old_timetable_source(storage, file_name, request_id))
+        return _founder_timetable_json(request_id, {'success': True, 'data': None})
+    except DatabaseError:
+        logger.exception('Founder timetable source request failed; request_id=%s', request_id)
+        return _founder_timetable_json(request_id, {
+            'success': False,
+            'error': f'The timetable source could not be updated. Reference: {request_id}',
+        }, status=503)
 
 
 # ---------------------------------------------------------------------------
