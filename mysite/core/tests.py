@@ -554,6 +554,32 @@ class OwnerCourseCatalogueEndpointFailureTests(SimpleTestCase):
         self.assertEqual(response['Content-Type'], 'application/json')
         self.assertEqual(response['X-Error-ID'], json.loads(response.content)['error_id'])
 
+    def test_unhandled_exception_traceback_and_response_share_same_error_id(self):
+        from django.core.handlers.exception import response_for_exception
+
+        client_id = 'UNI-TT-CLIENT-TRACEBACK-0001'
+        request = self._request(
+            f"/t/{self.tenant.subdomain}/{self.tenant.id}/{'B' * 20}/api/timetable/catalogue/",
+            HTTP_X_CLIENT_REQUEST_ID=client_id,
+        )
+        with override_settings(DEBUG=False):
+            try:
+                raise RuntimeError('simulated exception before catalogue view')
+            except RuntimeError as error:
+                with self.assertLogs('core.timetable_diagnostics', level='ERROR') as captured:
+                    response = response_for_exception(request, error)
+
+        error_id = request._timetable_error_id
+        log_output = '\n'.join(captured.output)
+        payload = json.loads(response.content)
+
+        self.assertIn(error_id, log_output)
+        self.assertIn(client_id, log_output)
+        self.assertIn('RuntimeError: simulated exception before catalogue view', log_output)
+        self.assertEqual(response['X-Error-ID'], error_id)
+        self.assertEqual(payload['error_id'], error_id)
+        self.assertEqual(payload['client_request_id'], client_id)
+
     def test_unhandled_error_handler_does_not_reread_a_failed_session_store(self):
         request = self._request(HTTP_X_CLIENT_REQUEST_ID='UNI-TT-CLIENT-SESSION-FAIL-0001')
         request.session = Mock()

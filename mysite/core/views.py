@@ -742,6 +742,9 @@ def _founder_timetable_source_payload():
 
 
 def _timetable_client_request_id(request):
+    recorded = str(getattr(request, '_timetable_client_request_id', '') or '').strip()
+    if _TIMETABLE_CATALOGUE_CLIENT_ID_RE.fullmatch(recorded):
+        return recorded
     supplied = str(request.headers.get('X-Client-Request-ID', '') or '').strip()
     if _TIMETABLE_CATALOGUE_CLIENT_ID_RE.fullmatch(supplied):
         return supplied
@@ -750,7 +753,7 @@ def _timetable_client_request_id(request):
 
 def _timetable_diagnostic_response(request, operation, error_code, message, status, exception=None, source_version=None):
     created = timezone.now()
-    error_id = f"UNI-TT-{created:%Y%m%d}-{uuid.uuid4().hex.upper()}"
+    error_id = getattr(request, '_timetable_error_id', None) or f"UNI-TT-{created:%Y%m%d}-{uuid.uuid4().hex.upper()}"
     client_request_id = _timetable_client_request_id(request)
     if source_version is None and exception is not None:
         source_version = getattr(exception, 'source_version', None)
@@ -772,7 +775,7 @@ def _timetable_diagnostic_response(request, operation, error_code, message, stat
         'source_version': source_version,
         'client_request_id': client_request_id,
         'timestamp': created.isoformat(),
-        'exception_type': type(exception).__name__ if exception else None,
+        'exception_type': type(exception).__name__ if exception else getattr(request, '_timetable_exception_type', None),
     }
     logger_method = logger.error if exception else logger.warning
     logger_method(
