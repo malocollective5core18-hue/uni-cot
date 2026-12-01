@@ -1073,6 +1073,35 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
         self.assertIn('function selectCatalogueCourse(scheduleId)', timetable_scripts)
         self.assertIn('handleScheduleClick(selected.id)', timetable_scripts)
 
+    def test_course_catalogue_uses_local_spreadsheet_reader_and_reports_load_errors(self):
+        templates = settings.BASE_DIR / 'templates'
+        vendor = settings.BASE_DIR / 'mysite/static/vendor/xlsx.full.min.js'
+        self.assertTrue(vendor.is_file())
+        self.assertEqual(
+            finders.find('vendor/xlsx.full.min.js'),
+            str(vendor),
+        )
+
+        dashboard = (templates / 'system_index.html').read_text()
+        standalone = (templates / 'timetable.html').read_text()
+        founder = (templates / 'admin_only/founder_SAAS_system_control.html').read_text()
+        scripts = (templates / 'timetable/_scripts.html').read_text()
+        styles = (templates / 'timetable/_styles.html').read_text()
+        content = (templates / 'timetable/_content.html').read_text()
+        for template in (dashboard, standalone, founder):
+            self.assertIn("vendor/xlsx.full.min.js", template)
+            self.assertNotIn('cdn.sheetjs.com', template)
+        self.assertIn("if (!window.XLSX || typeof window.XLSX.read !== 'function')", scripts)
+        self.assertIn('await init();', scripts)
+        self.assertIn('state.timetableLoadError', scripts)
+        self.assertIn('data-catalogue-retry', scripts)
+        self.assertIn('course-catalogue-result-heading', scripts)
+        self.assertIn('course-catalogue-eyebrow', content)
+        self.assertIn('@media(max-width:560px)', styles)
+        self.assertIn('.course-catalogue-search-wrap>input:focus', styles)
+        self.assertIn('.course-catalogue-body>label', styles)
+        self.assertIn('.course-catalogue-result:focus-visible', styles)
+
     def test_schedule_management_uses_native_timetable_section(self):
         source = (settings.BASE_DIR / 'templates' / 'system_index.html').read_text()
         section = source[source.index('id="timetableDashboardSection"'):source.index('<!-- Image Slider Container -->')]

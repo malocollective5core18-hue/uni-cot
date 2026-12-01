@@ -108,16 +108,21 @@
   {% if can_manage_timetable %}
   <dialog class="course-catalogue-dialog" id="courseCatalogueDialog" aria-labelledby="courseCatalogueTitle">
     <div class="course-catalogue-header">
-      <div>
+      <div class="course-catalogue-heading-copy">
+        <span class="course-catalogue-eyebrow">Timetable tools</span>
         <h2 id="courseCatalogueTitle">Student course catalogue</h2>
         <p>Search the uploaded student timetable by course code, course name or cohort.</p>
       </div>
-      <button type="button" class="btn btn-ghost" id="closeCourseCatalogueBtn" aria-label="Close course catalogue">Close</button>
+      <button type="button" class="course-catalogue-close" id="closeCourseCatalogueBtn" aria-label="Close course catalogue">Close</button>
     </div>
-    <label for="courseCatalogueSearch">Course or cohort</label>
-    <input id="courseCatalogueSearch" type="search" autocomplete="off" placeholder="e.g. AEU 08101, Transport Economics, BAE (65)">
-    <p id="courseCatalogueStatus" role="status" aria-live="polite">Courses load from the selected student timetable source.</p>
-    <div id="courseCatalogueResults" role="listbox" aria-label="Matching student courses"></div>
+    <div class="course-catalogue-body">
+      <label for="courseCatalogueSearch">Search courses</label>
+      <div class="course-catalogue-search-wrap">
+        <input id="courseCatalogueSearch" type="search" autocomplete="off" placeholder="Course code, course name or cohort…">
+      </div>
+      <p id="courseCatalogueStatus" role="status" aria-live="polite">Loading courses from the uploaded student timetable…</p>
+      <div id="courseCatalogueResults" role="listbox" aria-label="Matching student courses" aria-busy="false"></div>
+    </div>
   </dialog>
   {% endif %}
 

@@ -74,6 +74,7 @@ window.UniCotTimetable = (() => {
         lastSundayReview: null,
         published: false,
         timetableStatus: 'available',
+        timetableLoadError: '',
         examSources: {}
       };
 
@@ -227,6 +228,7 @@ window.UniCotTimetable = (() => {
       }
 
       async function initData() {
+        state.timetableLoadError = '';
         if (DEMO_MODE) {
           const demoState = CAN_MANAGE ? window.UniCotDemoStorage.read(DEMO_STORAGE_KEY) : null;
           if (demoState) {
@@ -315,7 +317,10 @@ window.UniCotTimetable = (() => {
             state.published = false;
             state.timetableStatus = 'owner_setup';
           }
-        } else if (payload.source?.url && window.XLSX) {
+        } else if (payload.source?.url) {
+          if (!window.XLSX || typeof window.XLSX.read !== 'function') {
+            throw new Error('The spreadsheet reader did not load. Refresh the timetable and retry.');
+          }
           if (REAL_TENANT && !(CAN_MANAGE && OWNER_SETUP_MODE)) {
             state.timetableStatus = 'owner_setup';
             state.schedules = [];
@@ -491,12 +496,42 @@ window.UniCotTimetable = (() => {
           return !normalized || searchable.includes(normalized);
         }).sort((a, b) => `${a.cohort} ${a.code} ${a.title}`.localeCompare(`${b.cohort} ${b.code} ${b.title}`));
         results.replaceChildren();
+        results.dataset.state = courses.length ? 'results' : (state.timetableStatus === 'loading' ? 'loading' : 'empty');
+        status.dataset.state = state.timetableStatus === 'unavailable' ? 'error' : (courses.length ? 'results' : 'empty');
         status.textContent = normalized
           ? `${courses.length} matching course${courses.length === 1 ? '' : 's'}${courses.length > 30 ? ' (showing first 30)' : ''}. Select one to open its cohort and lesson controls.`
           : `${courses.length} course${courses.length === 1 ? '' : 's'} available across the uploaded student timetable. Search by code, name or cohort.`;
         if (!courses.length) {
           const empty = document.createElement('p');
-          empty.textContent = normalized ? 'No courses match that search.' : 'No student courses are available yet.';
+          empty.className = 'course-catalogue-empty-copy';
+          if (state.timetableStatus === 'loading') {
+            empty.textContent = 'Loading courses from the uploaded student timetable…';
+          } else if (state.timetableStatus === 'unavailable') {
+            status.textContent = 'The uploaded student timetable could not be loaded.';
+            empty.textContent = state.timetableLoadError || 'Refresh the timetable and try again.';
+            const retryButton = document.createElement('button');
+            retryButton.type = 'button';
+            retryButton.className = 'course-catalogue-retry';
+            retryButton.dataset.catalogueRetry = 'true';
+            retryButton.textContent = 'Retry timetable load';
+            results.append(empty, retryButton);
+            return;
+          } else if (normalized) {
+            empty.textContent = 'No courses match that search. Try a course code, name or cohort.';
+          } else if (state.timetableStatus === 'owner_setup') {
+            status.textContent = 'The source workbook is available, but its student courses were not loaded.';
+            empty.textContent = 'Reload the timetable and try again. If the catalogue remains empty, ask the founder to check the selected worksheet.';
+            const retryButton = document.createElement('button');
+            retryButton.type = 'button';
+            retryButton.className = 'course-catalogue-retry';
+            retryButton.dataset.catalogueRetry = 'true';
+            retryButton.textContent = 'Retry timetable load';
+            results.append(empty, retryButton);
+            return;
+          } else {
+            status.textContent = 'No student timetable source is currently available.';
+            empty.textContent = 'The founder needs to upload a student timetable before courses can be searched.';
+          }
           results.appendChild(empty);
           return;
         }
@@ -506,11 +541,18 @@ window.UniCotTimetable = (() => {
           button.className = 'course-catalogue-result';
           button.setAttribute('role', 'option');
           button.dataset.scheduleId = item.id;
+          const heading = document.createElement('span');
+          heading.className = 'course-catalogue-result-heading';
+          const code = document.createElement('strong');
+          code.className = 'course-catalogue-code';
+          code.textContent = item.code || 'Course';
           const title = document.createElement('strong');
-          title.textContent = `${item.code || 'Course'} · ${item.title || 'Untitled course'}`;
+          title.className = 'course-catalogue-title';
+          title.textContent = item.title || 'Untitled course';
+          heading.append(code, title);
           const details = document.createElement('small');
-          details.textContent = `${item.cohort} · ${item.day} · ${formatTimeRange(item.startSlot, item.duration)} · ${item.venue || 'Venue not set'}`;
-          button.append(title, details);
+          details.textContent = `${item.cohort}  ·  ${item.day}  ·  ${formatTimeRange(item.startSlot, item.duration)}  ·  ${item.venue || 'Venue not set'}`;
+          button.append(heading, details);
           results.appendChild(button);
         });
       }
@@ -1824,14 +1866,26 @@ window.UniCotTimetable = (() => {
         const closeCourseCatalogue = document.getElementById('closeCourseCatalogueBtn');
         const courseSearch = document.getElementById('courseCatalogueSearch');
         const courseResults = document.getElementById('courseCatalogueResults');
-        if (openCourseCatalogue && courseDialog) openCourseCatalogue.addEventListener('click', () => {
+        if (openCourseCatalogue && courseDialog) openCourseCatalogue.addEventListener('click', async () => {
+          openCourseCatalogue.disabled = true;
+          if (!initialized) state.timetableStatus = 'loading';
           renderCourseCatalogue(courseSearch ? courseSearch.value : '');
           if (!courseDialog.open) courseDialog.showModal();
-          if (courseSearch) courseSearch.focus();
+          try {
+            if (!initialized) await init();
+            renderCourseCatalogue(courseSearch ? courseSearch.value : '');
+            if (courseSearch) courseSearch.focus();
+          } finally {
+            openCourseCatalogue.disabled = false;
+          }
         });
         if (closeCourseCatalogue && courseDialog) closeCourseCatalogue.addEventListener('click', () => courseDialog.close());
         if (courseSearch) courseSearch.addEventListener('input', () => renderCourseCatalogue(courseSearch.value));
         if (courseResults) courseResults.addEventListener('click', event => {
+          if (event.target.closest('[data-catalogue-retry]')) {
+            void retry().then(() => renderCourseCatalogue(courseSearch ? courseSearch.value : ''));
+            return;
+          }
           const option = event.target.closest('[data-schedule-id]');
           if (option) selectCatalogueCourse(option.dataset.scheduleId);
         });
@@ -2041,6 +2095,7 @@ window.UniCotTimetable = (() => {
         catch (error) {
           state.schedules = REAL_TENANT ? [] : JSON.parse(JSON.stringify(INITIAL_SCHEDULES));
           if (REAL_TENANT) {
+            state.timetableLoadError = error.message || 'Unable to read the uploaded student timetable.';
             state.timetableStatus = 'unavailable';
             showToast('Unable to load the timetable. Use Retry to try again.', 'error');
           } else {
@@ -2075,6 +2130,7 @@ window.UniCotTimetable = (() => {
           updateTimetableAvailability();
           showToast('Timetable refreshed.', 'success');
         } catch (error) {
+          state.timetableLoadError = error.message || 'Unable to read the uploaded student timetable.';
           state.timetableStatus = 'unavailable';
           updateTimetableAvailability();
         } finally {
