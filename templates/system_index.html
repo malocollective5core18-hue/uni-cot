@@ -5154,7 +5154,7 @@ body.timetable-print-active>#timetableDashboardSection{display:flex!important;fl
 
 <section id="timetableDashboardSection" class="timetable-component {% if can_manage_timetable %}timetable-manager{% else %}timetable-reader{% endif %}{% if is_real_timetable_tenant %} real-tenant{% endif %}" data-initialized="false" hidden>
   <div class="integrated-timetable-nav"><button type="button" onclick="backFromScheduleManagement()" aria-label="Return to system dashboard">← Back to system</button></div>
-  <div id="timetablePermissionNotice" class="timetable-status-notice" role="alert" hidden><strong>Owner access required</strong><span>Your owner session could not be verified. Sign in again to manage this timetable.</span></div>
+  <div id="timetablePermissionNotice" class="timetable-status-notice" role="alert" hidden><strong>Owner access required</strong><span id="timetablePermissionMessage">Sign in as the tenant owner, then retry timetable management.</span></div>
   {% include "timetable/_content.html" %}
 </section>
 
@@ -6435,6 +6435,7 @@ async function refreshOwnerAdminSession(force = false) {
   try {
     const response = await fetch(`${OWNER_ADMIN_API_BASE_URL}/owner-admin-session/`, {
       headers: { 'Accept': 'application/json' },
+      credentials: 'same-origin',
       cache: 'no-store'
     });
     const result = await response.json();
@@ -6516,6 +6517,7 @@ async function submitAdminLogin() {
     
     const response = await fetch(apiUrlUsed, {
       method: 'POST',
+      credentials: 'same-origin',
       headers: {
         'Content-Type': 'application/json',
         'X-CSRFToken': csrfToken,
@@ -13291,6 +13293,9 @@ async function openScheduleManagement() {
   const permissionNotice = document.getElementById('timetablePermissionNotice');
   if (window.UniCotTimetable && !(await window.UniCotTimetable.setManagementAccess(true))) {
     if (permissionNotice) permissionNotice.hidden = false;
+    const message = document.getElementById('timetablePermissionMessage');
+    const diagnostic = window.UniCotTimetable?.getManagementAccessError?.();
+    if (message && diagnostic) message.textContent = diagnostic;
   } else if (permissionNotice) {
     permissionNotice.hidden = true;
   }

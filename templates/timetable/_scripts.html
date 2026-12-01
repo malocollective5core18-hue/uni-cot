@@ -227,6 +227,19 @@ window.UniCotTimetable = (() => {
         };
       }
 
+      async function timetableResponseError(response, fallbackMessage) {
+        const payload = await response.clone().json().catch(() => ({}));
+        const error = new Error(payload.error || fallbackMessage);
+        error.errorCode = payload.error_code || 'TIMETABLE_REQUEST_FAILED';
+        error.errorId = payload.error_id || response.headers.get('X-Error-ID') || response.headers.get('X-Request-ID') || '';
+        return error;
+      }
+
+      function timetableErrorText(error) {
+        const clientId = error.errorId || `UNI-TT-CLIENT-${window.crypto?.randomUUID?.() || Date.now().toString(36)}`;
+        return `${error.message || 'The timetable request failed.'} (${error.errorCode || 'TIMETABLE_REQUEST_FAILED'}) Error ID: ${clientId}`;
+      }
+
       async function initData() {
         state.timetableLoadError = '';
         if (DEMO_MODE) {
@@ -252,6 +265,12 @@ window.UniCotTimetable = (() => {
         const response = await fetch(API_URL, { credentials: 'same-origin', cache: 'no-store' });
         const payload = await response.json();
         if (!response.ok || !payload.success) throw new Error(payload.error || 'Unable to load timetable.');
+        if (payload.error_id) {
+          const sourceError = new Error(payload.error || 'The student timetable source could not be checked.');
+          sourceError.errorCode = payload.error_code || 'STUDENT_SOURCE_LOOKUP_FAILED';
+          sourceError.errorId = payload.error_id;
+          throw sourceError;
+        }
         sourceVersion = Number(payload.source_version || 0);
         stateRevision = Number(payload.revision || 0);
         applyExamSourceMetadata(payload.exam_sources || {});
@@ -271,8 +290,8 @@ window.UniCotTimetable = (() => {
           state.published = Boolean(payload.published);
           if (payload.source?.url && sourceVersion > Number(payload.data.sourceVersion || payload.data.source_version || 0)) {
             const saved = payload.data;
-            const workbookResponse = await fetch(payload.source.url, { cache: 'no-store' });
-            if (!workbookResponse.ok) throw new Error('The updated shared Excel timetable could not be downloaded.');
+            const workbookResponse = await fetch(payload.source.url, { credentials: 'same-origin', cache: 'no-store' });
+            if (!workbookResponse.ok) throw await timetableResponseError(workbookResponse, 'The updated student timetable could not be downloaded.');
             const parsed = parseNitExcelWorkbook(XLSX.read(new Uint8Array(await workbookResponse.arrayBuffer()), { type: 'array' }), payload.source?.student_sheet_name || '');
             const key = item => [
               item.cohort,
@@ -326,8 +345,8 @@ window.UniCotTimetable = (() => {
             state.schedules = [];
             return;
           }
-          const workbookResponse = await fetch(payload.source.url, { cache: 'no-store' });
-          if (!workbookResponse.ok) throw new Error('The shared Excel timetable could not be downloaded.');
+          const workbookResponse = await fetch(payload.source.url, { credentials: 'same-origin', cache: 'no-store' });
+          if (!workbookResponse.ok) throw await timetableResponseError(workbookResponse, 'The student timetable could not be downloaded.');
           const workbook = XLSX.read(new Uint8Array(await workbookResponse.arrayBuffer()), { type: 'array' });
           const imported = parseNitExcelWorkbook(workbook, payload.source?.student_sheet_name || '');
           state.institutionTitle = imported.institutionTitle;
@@ -2080,6 +2099,7 @@ window.UniCotTimetable = (() => {
       }
 
       let initialized = false;
+      let managementAccessError = '';
       let initializationPromise = null;
 
       async function init() {
@@ -2095,7 +2115,7 @@ window.UniCotTimetable = (() => {
         catch (error) {
           state.schedules = REAL_TENANT ? [] : JSON.parse(JSON.stringify(INITIAL_SCHEDULES));
           if (REAL_TENANT) {
-            state.timetableLoadError = error.message || 'Unable to read the uploaded student timetable.';
+            state.timetableLoadError = timetableErrorText(error);
             state.timetableStatus = 'unavailable';
             showToast('Unable to load the timetable. Use Retry to try again.', 'error');
           } else {
@@ -2130,7 +2150,7 @@ window.UniCotTimetable = (() => {
           updateTimetableAvailability();
           showToast('Timetable refreshed.', 'success');
         } catch (error) {
-          state.timetableLoadError = error.message || 'Unable to read the uploaded student timetable.';
+          state.timetableLoadError = timetableErrorText(error);
           state.timetableStatus = 'unavailable';
           updateTimetableAvailability();
         } finally {
@@ -2154,9 +2174,23 @@ window.UniCotTimetable = (() => {
           return false;
         }
         try {
-          const response = await fetch(API_URL, { credentials: 'same-origin', cache: 'no-store' });
+          managementAccessError = '';
+          const accessUrl = new URL(API_URL, window.location.href);
+          accessUrl.searchParams.set('owner_check', '1');
+          const response = await fetch(accessUrl.toString(), { credentials: 'same-origin', cache: 'no-store' });
           const payload = await response.json();
-          if (!response.ok || !payload.success) throw new Error(payload.error || 'Owner timetable access is unavailable.');
+          if (!response.ok || !payload.success) {
+            const accessError = new Error(payload.error || 'Owner timetable access is unavailable.');
+            accessError.errorCode = payload.error_code || 'OWNER_PERMISSION_DENIED';
+            accessError.errorId = payload.error_id || response.headers.get('X-Error-ID') || '';
+            throw accessError;
+          }
+          if (!payload.owner_access) {
+            const accessError = new Error('Your owner session could not be verified for this tenant.');
+            accessError.errorCode = 'OWNER_PERMISSION_DENIED';
+            accessError.errorId = payload.error_id || response.headers.get('X-Error-ID') || '';
+            throw accessError;
+          }
           CAN_MANAGE = true;
           OWNER_SETUP_MODE = payload.timetable_status === 'owner_setup';
           const root = document.getElementById('timetableDashboardSection');
@@ -2186,6 +2220,7 @@ window.UniCotTimetable = (() => {
           updateTimetableAvailability();
           return true;
         } catch (error) {
+          managementAccessError = timetableErrorText(error);
           CAN_MANAGE = false;
           OWNER_SETUP_MODE = false;
           const root = document.getElementById('timetableDashboardSection');
@@ -2195,7 +2230,7 @@ window.UniCotTimetable = (() => {
         }
       }
 
-      return { init, retry, setManagementAccess };
+      return { init, retry, setManagementAccess, getManagementAccessError: () => managementAccessError };
     })();
 
     {% if not integrated_timetable %}document.addEventListener('DOMContentLoaded', UniCotTimetable.init);{% endif %}

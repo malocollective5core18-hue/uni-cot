@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% load static %}
 
 {% block title %}Owner Dashboard — {{ owner.program_name }}{% endblock %}
 
@@ -534,18 +535,35 @@ body {
   .metrics { grid-template-columns:1fr; }
   .health-strip { grid-template-columns:repeat(3,1fr); }
 }
-.owner-timetable-dialog { width:min(1180px,96vw); height:min(900px,92dvh); max-width:none; max-height:none; padding:0; border:1px solid var(--rim2); border-radius:16px; color:var(--text); background:var(--deep); overflow:hidden; }
-.owner-timetable-dialog::backdrop { background:rgba(2,6,18,.78); backdrop-filter:blur(5px); }
-.owner-timetable-dialog[open] { display:flex; flex-direction:column; }
-.owner-timetable-dialog-header { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 16px; border-bottom:1px solid var(--rim1); flex:none; }
-.owner-timetable-dialog-header h2 { font:600 1rem var(--fd); }
-.owner-timetable-loading { margin-left:auto; color:var(--mute); font-size:.8rem; }
-.owner-timetable-frame { border:0; width:100%; flex:1; min-height:0; background:#07101d; }
+.owner-course-search { display:grid; gap:8px; margin-top:12px; max-width:720px; }
+.owner-course-search label { color:var(--mute); font-size:.78rem; font-weight:700; }
+.owner-course-search input { width:100%; min-width:0; min-height:44px; padding:10px 12px; border:1px solid var(--rim2); border-radius:9px; background:var(--base); color:var(--text); font:inherit; }
+.owner-course-search input:focus { outline:2px solid var(--a2); outline-offset:1px; }
+.owner-course-status { min-height:20px; color:var(--mute); font-size:.78rem; line-height:1.5; overflow-wrap:anywhere; }
+.owner-course-status[data-state="error"] { color:#fecaca; }
+.owner-course-results { display:grid; gap:7px; max-height:260px; overflow:auto; min-width:0; }
+.owner-course-result { display:grid; gap:4px; width:100%; min-width:0; padding:10px 12px; border:1px solid var(--rim1); border-radius:9px; background:var(--surf); color:var(--text); text-align:left; cursor:pointer; }
+.owner-course-result:hover,.owner-course-result[aria-pressed="true"] { border-color:var(--a2); background:var(--raise); }
+.owner-course-result strong,.owner-course-result small { overflow-wrap:anywhere; }
+.owner-course-result small { color:var(--mute); line-height:1.45; }
+.owner-course-actions { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+.owner-course-actions .btn { min-height:40px; }
+.owner-course-selected { padding:10px 12px; border:1px solid rgba(16,212,131,.3); border-radius:9px; background:rgba(16,212,131,.07); line-height:1.5; overflow-wrap:anywhere; }
+.owner-timetable-overview-dialog { width:min(1200px,96vw); height:min(900px,94dvh); max-width:none; max-height:none; padding:0; border:1px solid var(--rim2); border-radius:16px; color:var(--text); background:var(--deep); overflow:hidden; }
+.owner-timetable-overview-dialog::backdrop { background:rgba(2,6,18,.78); backdrop-filter:blur(5px); }
+.owner-timetable-overview-dialog[open] { display:flex; flex-direction:column; }
+.owner-timetable-overview-header { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:10px 14px; border-bottom:1px solid var(--rim1); flex:none; }
+.owner-timetable-overview-header h2 { font:600 1rem var(--fd); }
+.owner-timetable-overview-loading { margin-left:auto; color:var(--mute); font-size:.8rem; }
+.owner-timetable-overview-frame { border:0; width:100%; flex:1; min-height:0; background:#07101d; }
 body.owner-timetable-open { overflow:hidden; }
 @media(max-width:720px) {
-  .owner-timetable-dialog { width:100vw; height:100dvh; max-height:100dvh; border:0; border-radius:0; }
-  .owner-timetable-dialog-header { padding:calc(10px + env(safe-area-inset-top, 0px)) 12px 10px; }
-  .owner-timetable-dialog-header button { min-height:44px; min-width:64px; }
+  .owner-course-result { padding:12px; }
+  .owner-course-actions { display:grid; grid-template-columns:1fr 1fr; }
+  .owner-course-actions .btn { width:100%; }
+  .owner-timetable-overview-dialog { width:100vw; height:100dvh; max-height:100dvh; border:0; border-radius:0; }
+  .owner-timetable-overview-header { padding:calc(8px + env(safe-area-inset-top, 0px)) 10px 8px; }
+  .owner-timetable-overview-header button { min-height:44px; min-width:64px; }
 }
 </style>
 {% endblock %}
@@ -808,9 +826,25 @@ body.owner-timetable-open { overflow:hidden; }
           </div>
           <div style="border-top:1px solid var(--rim0);padding-top:14px;margin-top:14px;">
             <div class="sec-label" style="margin-bottom:5px">Academic timetable</div>
-            <div class="sec-title" style="font-size:1rem">{% if not timetable_status_checked %}Timetable status temporarily unavailable{% elif owner_timetable_published %}Timetable shared with members{% elif not founder_timetable_available %}Timetable Source Not Uploaded{% elif not owner_timetable_cohort_selected %}Select Your Class Timetable{% elif not owner_timetable_has_entries %}No Timetable Entries Yet{% else %}Timetable ready for your review{% endif %}</div>
-            <div class="sec-sub" style="margin-top:5px">{% if not timetable_status_checked %}We could not check the timetable right now. Please try again shortly.{% elif owner_timetable_published %}Review or correct your saved schedule at any time. Updates are shared with your members when saved.{% elif not founder_timetable_available %}Your provider has not uploaded the timetable workbook yet. Upload it through the founder timetable source workflow when it becomes available.{% elif not owner_timetable_cohort_selected %}Choose the appropriate class or cohort to view its timetable using the existing timetable management page.{% elif not owner_timetable_has_entries %}Your selected class currently has no published timetable entries. Review and add the available schedule before sharing it with members.{% else %}Your provider uploaded the workbook. Select your course, review the schedule, then save and share it with your members.{% endif %}</div>
-            {% if timetable_management_url %}<button class="btn btn-g" type="button" id="openOwnerTimetableDialog" aria-haspopup="dialog" aria-controls="ownerTimetableDialog" style="display:inline-flex;margin-top:10px">Configure academic timetable</button>{% endif %}
+            <div class="sec-title" id="ownerTimetableHeadline" style="font-size:1rem">{% if not timetable_status_checked %}Timetable status temporarily unavailable{% elif owner_timetable_published %}Timetable shared with members{% elif not founder_timetable_available %}Timetable Source Not Uploaded{% elif not owner_timetable_cohort_selected %}Select Your Class Timetable{% elif not owner_timetable_has_entries %}No Timetable Entries Yet{% else %}Timetable ready for your review{% endif %}</div>
+            <div class="sec-sub" id="ownerTimetableDescription" style="margin-top:5px">{% if not timetable_status_checked %}We could not check the timetable right now. Please try again shortly.{% elif owner_timetable_published %}Review or correct your saved schedule at any time. Updates are shared with your members when saved.{% elif not founder_timetable_available %}Your provider has not uploaded the timetable workbook yet. Upload it through the founder timetable source workflow when it becomes available.{% elif not owner_timetable_cohort_selected %}Choose the appropriate class or cohort to view its timetable using the existing timetable management page.{% elif not owner_timetable_has_entries %}Your selected class currently has no published timetable entries. Review and add the available schedule before sharing it with members.{% else %}Your provider uploaded the workbook. Select your course, review the schedule, then save and share it with your members.{% endif %}</div>
+            {% if timetable_management_url %}
+            <div class="owner-course-search" id="ownerCourseSearchPanel"
+                 data-catalogue-url="{{ owner_timetable_catalogue_url|escape }}"
+                 data-configuration-url="{{ owner_timetable_configuration_url|escape }}">
+              <label for="ownerCourseSearch">Search student courses</label>
+              <input id="ownerCourseSearch" type="search" autocomplete="off" placeholder="Course code, course name or cohort" aria-controls="ownerCourseResults" aria-describedby="ownerCourseStatus">
+              <p class="owner-course-status" id="ownerCourseStatus" role="status" aria-live="polite">Loading the uploaded student course list…</p>
+              <div class="owner-course-results" id="ownerCourseResults" role="listbox" aria-label="Courses from the uploaded student timetable" aria-busy="true"></div>
+              <div class="owner-course-selected" id="ownerCourseSelected" hidden></div>
+              <p class="owner-course-current" id="ownerCourseCurrent" role="status" aria-live="polite"></p>
+              <div class="owner-course-actions">
+                <button class="btn btn-g" type="button" id="saveOwnerCourseConfiguration" disabled>Save &amp; publish selected course</button>
+                <button class="btn btn-p" type="button" id="openOwnerTimetableOverview" aria-haspopup="dialog" aria-controls="ownerTimetableOverviewDialog">Overview</button>
+              </div>
+              <button class="btn btn-g" type="button" id="retryOwnerCourseCatalogue" hidden>Retry course search</button>
+            </div>
+            {% endif %}
           </div>
         </div>
 
@@ -1098,13 +1132,13 @@ body.owner-timetable-open { overflow:hidden; }
 </div><!-- /shell -->
 
 {% if timetable_management_url %}
-<dialog class="owner-timetable-dialog" id="ownerTimetableDialog" aria-labelledby="ownerTimetableDialogTitle">
-  <div class="owner-timetable-dialog-header">
-    <h2 id="ownerTimetableDialogTitle">Academic timetable configuration</h2>
-    <span class="owner-timetable-loading" id="ownerTimetableLoading" role="status" aria-live="polite">Loading timetable tools…</span>
-    <button class="btn btn-g" type="button" id="closeOwnerTimetableDialog" aria-label="Close timetable configuration">Close</button>
+<dialog class="owner-timetable-overview-dialog" id="ownerTimetableOverviewDialog" aria-labelledby="ownerTimetableOverviewTitle">
+  <div class="owner-timetable-overview-header">
+    <h2 id="ownerTimetableOverviewTitle">Timetable overview and editor</h2>
+    <span class="owner-timetable-overview-loading" id="ownerTimetableOverviewLoading" role="status" aria-live="polite">Loading timetable…</span>
+    <button class="btn btn-g" type="button" id="closeOwnerTimetableOverview" aria-label="Close timetable overview">Close</button>
   </div>
-  <iframe class="owner-timetable-frame" id="ownerTimetableFrame" title="Tenant academic timetable configuration" loading="lazy"></iframe>
+  <iframe class="owner-timetable-overview-frame" id="ownerTimetableOverviewFrame" title="Full tenant timetable overview and editor" loading="lazy"></iframe>
 </dialog>
 {% endif %}
 
@@ -1116,30 +1150,198 @@ body.owner-timetable-open { overflow:hidden; }
 (function(){
 "use strict";
 
-var timetableOpen = document.getElementById("openOwnerTimetableDialog");
-var timetableDialog = document.getElementById("ownerTimetableDialog");
-var timetableFrame = document.getElementById("ownerTimetableFrame");
-var timetableClose = document.getElementById("closeOwnerTimetableDialog");
-var timetableLoading = document.getElementById("ownerTimetableLoading");
-if (timetableOpen && timetableDialog && timetableFrame) {
-  var closeTimetableDialog = function(){
-    if (timetableDialog.open) timetableDialog.close();
-    document.body.classList.remove("owner-timetable-open");
-    timetableOpen.focus();
-  };
-  timetableOpen.addEventListener("click", function(){
-    if (!timetableFrame.getAttribute("src")) timetableFrame.src = "{{ timetable_management_url|escapejs }}";
-    if (!timetableDialog.open) timetableDialog.showModal();
+var coursePanel = document.getElementById("ownerCourseSearchPanel");
+var courseInput = document.getElementById("ownerCourseSearch");
+var courseStatus = document.getElementById("ownerCourseStatus");
+var courseResults = document.getElementById("ownerCourseResults");
+var selectedBox = document.getElementById("ownerCourseSelected");
+var currentBox = document.getElementById("ownerCourseCurrent");
+var saveCourseButton = document.getElementById("saveOwnerCourseConfiguration");
+var retryCatalogueButton = document.getElementById("retryOwnerCourseCatalogue");
+var courseCatalogueData = [];
+var selectedCourse = null;
+var catalogueVersion = 0;
+var catalogueRevision = 0;
+var searchTimer = null;
+var searchController = null;
+var searchGeneration = 0;
+
+function clientErrorId(){
+  var token = window.crypto && window.crypto.randomUUID ? window.crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2);
+  return "UNI-TT-CLIENT-" + token.toUpperCase();
+}
+function courseStatusMessage(message, state){
+  if (!courseStatus) return;
+  courseStatus.textContent = message;
+  courseStatus.dataset.state = state || "info";
+}
+function escapeHtml(value){
+  return String(value || "").replace(/[&<>"']/g, function(char){ return ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[char]; });
+}
+function renderOwnerCourseResults(courses){
+  if (!courseResults) return;
+  courseResults.replaceChildren();
+  courseResults.setAttribute("aria-busy", "false");
+  courses.forEach(function(course, index){
+    var button = document.createElement("button");
+    button.type = "button";
+    button.className = "owner-course-result";
+    button.setAttribute("role", "option");
+    button.setAttribute("aria-pressed", String(Boolean(selectedCourse && selectedCourse.cohort === course.cohort && selectedCourse.code === course.code && selectedCourse.title === course.title)));
+    button.dataset.courseIndex = String(index);
+    var availability = (course.availability || []).map(function(item){ return item.day + " " + item.time + " · " + (item.venue || "Venue not set"); });
+    if (course.availability_count > availability.length) availability.push("and " + (course.availability_count - availability.length) + " more schedule entries");
+    button.innerHTML = "<strong>" + escapeHtml(course.code) + " — " + escapeHtml(course.title) + "</strong><small>" + escapeHtml(course.cohort) + " · " + (course.availability_count || 0) + " timetable entries</small><small>" + escapeHtml(availability.join("; ")) + "</small>";
+    courseResults.appendChild(button);
+  });
+  courseCatalogueData = courses;
+}
+function renderSelectedCourse(){
+  if (!selectedBox || !selectedCourse) return;
+  var availability = (selectedCourse.availability || []).map(function(item){ return item.day + " " + item.time + " · " + (item.venue || "Venue not set"); });
+  if (selectedCourse.availability_count > availability.length) availability.push("and " + (selectedCourse.availability_count - availability.length) + " more timetable entries");
+  selectedBox.textContent = "Selected: " + selectedCourse.code + " — " + selectedCourse.title + " · " + selectedCourse.cohort + ". " + availability.join("; ");
+  selectedBox.hidden = false;
+  if (saveCourseButton) saveCourseButton.disabled = false;
+}
+async function loadOwnerCourseCatalogue(query, initial){
+  if (!coursePanel || !courseStatus || !courseResults) return;
+  if (searchController) searchController.abort();
+  searchController = new AbortController();
+  var controller = searchController;
+  var generation = ++searchGeneration;
+  var clientRequestId = clientErrorId();
+  var url = new URL(coursePanel.dataset.catalogueUrl, window.location.href);
+  if (query) url.searchParams.set("q", query);
+  else url.searchParams.delete("q");
+  if (initial) url.searchParams.set("with_state", "1");
+  else url.searchParams.delete("with_state");
+  courseResults.setAttribute("aria-busy", "true");
+  if (initial || !courseCatalogueData.length) courseStatusMessage("Loading courses from the processed student timetable…", "loading");
+  try {
+    var response = await fetch(url.toString(), {
+      credentials: "same-origin", cache: "no-store", signal: controller.signal,
+      headers: {"Accept":"application/json","X-Client-Request-ID":clientRequestId}
+    });
+    var payload = await response.json().catch(function(){ return {}; });
+    if (generation !== searchGeneration) return;
+    if (!response.ok || !payload.success) {
+      var failureId = payload.error_id || response.headers.get("X-Error-ID") || clientRequestId;
+      var code = payload.error_code || "CATALOGUE_REQUEST_FAILED";
+      courseStatusMessage((payload.error || "The course catalogue request failed.") + " (" + code + ") Error ID: " + failureId, "error");
+      courseResults.replaceChildren();
+      courseResults.setAttribute("aria-busy", "false");
+      if (retryCatalogueButton) retryCatalogueButton.hidden = false;
+      return;
+    }
+    if (retryCatalogueButton) retryCatalogueButton.hidden = true;
+    catalogueVersion = Number(payload.source_version || 0);
+    if (payload.revision !== null && payload.revision !== undefined) catalogueRevision = Number(payload.revision || 0);
+    var courses = Array.isArray(payload.courses) ? payload.courses : [];
+    if (!selectedCourse && payload.configured_course) {
+      selectedCourse = courses.find(function(course){
+        return course.cohort === payload.configured_course.cohort
+          && course.code === payload.configured_course.code
+          && course.title === payload.configured_course.title;
+      }) || null;
+      if (selectedCourse) renderSelectedCourse();
+    }
+    renderOwnerCourseResults(courses);
+    if (payload.configured_course && currentBox) {
+      currentBox.textContent = "Current configuration: " + [payload.configured_course.code, payload.configured_course.title, payload.configured_course.cohort].filter(Boolean).join(" · ") + ".";
+    }
+    courseStatusMessage(
+      payload.total_matches === 0
+        ? (query ? "No courses match this search. Try a course code, name or cohort." : "The uploaded student timetable contains no course entries.")
+        : payload.total_matches + " course/cohort matches" + (payload.truncated ? " (showing first 50; refine your search)" : "") + ". Search by course code, name or cohort.",
+      payload.total_matches ? "results" : "empty"
+    );
+  } catch (error) {
+    if (error.name === "AbortError" || generation !== searchGeneration) return;
+    var failureId = clientRequestId;
+    courseResults.replaceChildren();
+    courseResults.setAttribute("aria-busy", "false");
+    courseStatusMessage("The course catalogue service could not be reached. Retry the search. Error ID: " + failureId, "error");
+    if (retryCatalogueButton) retryCatalogueButton.hidden = false;
+  }
+}
+if (coursePanel && courseInput) {
+  void loadOwnerCourseCatalogue("", true);
+  courseInput.addEventListener("input", function(){
+    clearTimeout(searchTimer);
+    var query = courseInput.value.replace(/\s+/g, " ").trim();
+    searchTimer = setTimeout(function(){ void loadOwnerCourseCatalogue(query, false); }, 220);
+  });
+  courseResults.addEventListener("click", function(event){
+    var button = event.target.closest("[data-course-index]");
+    if (!button) return;
+    selectedCourse = courseCatalogueData[Number(button.dataset.courseIndex)] || null;
+    courseResults.querySelectorAll("[data-course-index]").forEach(function(option){ option.setAttribute("aria-pressed", String(option === button)); });
+    renderSelectedCourse();
+  });
+  retryCatalogueButton.addEventListener("click", function(){ void loadOwnerCourseCatalogue(courseInput.value, true); });
+}
+if (saveCourseButton && coursePanel) saveCourseButton.addEventListener("click", async function(){
+  if (!selectedCourse || saveCourseButton.disabled) return;
+  var previousLabel = saveCourseButton.textContent;
+  saveCourseButton.disabled = true;
+  saveCourseButton.textContent = "Saving and publishing…";
+  courseStatusMessage("Publishing the selected course timetable to this tenant…", "loading");
+  var clientRequestId = clientErrorId();
+  var csrfMatch = document.cookie.match(/(?:^|; )csrftoken=([^;]+)/);
+  try {
+    var response = await fetch(coursePanel.dataset.configurationUrl, {
+      method: "PUT", credentials: "same-origin", cache: "no-store",
+      headers: {
+        "Content-Type":"application/json", "X-CSRFToken":csrfMatch ? decodeURIComponent(csrfMatch[1]) : "",
+        "X-Client-Request-ID":clientRequestId, "Accept":"application/json"
+      },
+      body: JSON.stringify({
+        cohort:selectedCourse.cohort, code:selectedCourse.code, title:selectedCourse.title,
+        source_version:catalogueVersion, expected_revision:catalogueRevision
+      })
+    });
+    var payload = await response.json().catch(function(){ return {}; });
+    if (!response.ok || !payload.success) {
+      var failureId = payload.error_id || response.headers.get("X-Error-ID") || clientRequestId;
+      var code = payload.error_code || "TIMETABLE_SAVE_FAILED";
+      courseStatusMessage((payload.error || "The course timetable could not be saved.") + " (" + code + ") Error ID: " + failureId, "error");
+      if (response.status === 409) await loadOwnerCourseCatalogue(courseInput.value, true);
+      return;
+    }
+    catalogueRevision = Number(payload.revision || catalogueRevision);
+    selectedCourse = Object.assign({}, selectedCourse);
+    currentBox.textContent = "Published: " + payload.configured_course.code + " — " + payload.configured_course.title + " · " + payload.configured_course.cohort + " (" + payload.schedule_count + " timetable entries).";
+    var headline = document.getElementById("ownerTimetableHeadline");
+    var description = document.getElementById("ownerTimetableDescription");
+    if (headline) headline.textContent = "Timetable shared with members";
+    if (description) description.textContent = "" + payload.configured_course.code + " — " + payload.configured_course.title + " for " + payload.configured_course.cohort + " is published. Use course search to change this configuration; Overview opens the full editor.";
+    courseStatusMessage("Course timetable saved and published to this tenant.", "success");
+  } catch (error) {
+    courseStatusMessage("The save request could not reach the timetable service. Your previous configuration was preserved. Error ID: " + clientRequestId, "error");
+  } finally {
+    saveCourseButton.textContent = previousLabel;
+    saveCourseButton.disabled = !selectedCourse;
+  }
+});
+
+var overviewOpen = document.getElementById("openOwnerTimetableOverview");
+var overviewDialog = document.getElementById("ownerTimetableOverviewDialog");
+var overviewFrame = document.getElementById("ownerTimetableOverviewFrame");
+var overviewClose = document.getElementById("closeOwnerTimetableOverview");
+var overviewLoading = document.getElementById("ownerTimetableOverviewLoading");
+if (overviewOpen && overviewDialog && overviewFrame) {
+  overviewOpen.addEventListener("click", function(){
+    if (!overviewFrame.getAttribute("src")) overviewFrame.src = "{{ timetable_management_url|escapejs }}";
+    if (!overviewDialog.open) overviewDialog.showModal();
     document.body.classList.add("owner-timetable-open");
-    if (timetableClose) timetableClose.focus();
+    if (overviewClose) overviewClose.focus();
   });
-  timetableFrame.addEventListener("load", function(){
-    if (timetableLoading) timetableLoading.hidden = true;
-  });
-  if (timetableClose) timetableClose.addEventListener("click", closeTimetableDialog);
-  timetableDialog.addEventListener("close", function(){
+  overviewFrame.addEventListener("load", function(){ if (overviewLoading) overviewLoading.hidden = true; });
+  if (overviewClose) overviewClose.addEventListener("click", function(){ overviewDialog.close(); });
+  overviewDialog.addEventListener("close", function(){
     document.body.classList.remove("owner-timetable-open");
-    timetableOpen.focus();
+    overviewOpen.focus();
   });
 }
 

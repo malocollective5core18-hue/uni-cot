@@ -408,14 +408,16 @@ def _has_owner_admin_access(request, tenant):
         return False
 
     user = request.session.get('service_user') or {}
-    if user.get('user_type') != 'owner':
+    if user.get('user_type') != 'owner' or not getattr(tenant, 'is_active', False):
         return False
-
-    owner = _get_owner_by_id(user.get('owner_id'))
-    if not owner:
+    try:
+        owner_id = int(user.get('owner_id'))
+    except (TypeError, ValueError):
         return False
-
-    return getattr(tenant, 'owner_id', None) == owner.id and getattr(tenant, 'is_active', False)
+    if getattr(tenant, 'owner_id', None) != owner_id:
+        return False
+    owner = _get_owner_by_id(owner_id)
+    return bool(owner and owner.is_owner and owner.id == getattr(tenant, 'owner_id', None))
 
 
 def service_login_required(view_func):
@@ -468,8 +470,12 @@ def _kick_pending_tenant_provisioning(tenant):
 
 def _get_tenant_from_request(request):
     """Get tenant from request or session."""
-    # Check request.tenant (set by middleware)
+    # Keep a concrete path tenant authoritative. Public-schema pages can still
+    # belong to a logged-in owner whose active tenant is stored in the session.
     tenant = getattr(request, 'tenant', None)
+    if tenant and getattr(tenant, 'schema_name', None) not in {None, '', 'public'}:
+        return tenant
+    tenant = None
 
     if not tenant and request.session.get('tenant_id'):
         try:
@@ -481,6 +487,14 @@ def _get_tenant_from_request(request):
                 is_active=True,
                 provisioning_state=CRTenant.PROVISIONING_READY,
             ).first()
+            session_user = request.session.get('service_user') or {}
+            if tenant and session_user.get('user_type') == 'owner':
+                try:
+                    session_owner_id = int(session_user.get('owner_id'))
+                except (TypeError, ValueError):
+                    session_owner_id = None
+                if session_owner_id != tenant.owner_id:
+                    tenant = None
         except (TypeError, ValueError):
             tenant = None
 
@@ -1115,6 +1129,7 @@ def owner_dashboard(request, *args, **kwargs):
         f"{_tenant_base_path(request=request, tenant=tenant)}/timetable/"
         if tenant else ''
     )
+    timetable_api_base = f"{_tenant_base_path(request=request, tenant=tenant)}/api/timetable/" if tenant else ''
     
     return render(request, 'owner_dashboard.html', {
         'owner': owner,
@@ -1137,6 +1152,8 @@ def owner_dashboard(request, *args, **kwargs):
         'owner_timetable_cohort_selected': owner_timetable_cohort_selected,
         'owner_timetable_has_entries': owner_timetable_has_entries,
         'timetable_management_url': timetable_management_url,
+        'owner_timetable_catalogue_url': f'{timetable_api_base}catalogue/',
+        'owner_timetable_configuration_url': f'{timetable_api_base}configuration/',
     })
 
 
@@ -1680,6 +1697,8 @@ def api_owner_admin_login(request, *args, **kwargs):
     request.session['program_name'] = getattr(tenant, 'name', owner.program_name)
     request.session['tenant_subdomain'] = getattr(tenant, 'subdomain', '')
     request.session['tenant_key'] = getattr(tenant, 'tenant_key', '')
+    request.session.set_expiry(60 * 60 * 24 * 7)
+    request.session.modified = True
 
     return JsonResponse({
         'success': True,
@@ -1688,32 +1707,44 @@ def api_owner_admin_login(request, *args, **kwargs):
             'email': owner.email,
             'program_name': owner.program_name,
         },
+        'session': _build_owner_admin_session_payload(owner, tenant),
     })
 
 
 @require_http_methods(["GET"])
 def api_owner_admin_session(request, *args, **kwargs):
+    response = None
     user = request.session.get('service_user') or {}
     if user.get('user_type') != 'owner':
-        return JsonResponse({'success': True, 'authenticated': False})
+        response = JsonResponse({'success': True, 'authenticated': False})
+        response['Cache-Control'] = 'private, no-store'
+        return response
 
     owner_id = user.get('owner_id')
     tenant = _get_tenant_from_request(request)
     if not owner_id or not tenant:
-        return JsonResponse({'success': True, 'authenticated': False})
+        response = JsonResponse({'success': True, 'authenticated': False})
+        response['Cache-Control'] = 'private, no-store'
+        return response
 
     owner = _get_owner_by_id(owner_id)
     if not owner:
-        return JsonResponse({'success': True, 'authenticated': False})
+        response = JsonResponse({'success': True, 'authenticated': False})
+        response['Cache-Control'] = 'private, no-store'
+        return response
 
     if getattr(tenant, 'owner_id', None) != owner.id or not getattr(tenant, 'is_active', False):
-        return JsonResponse({'success': True, 'authenticated': False})
+        response = JsonResponse({'success': True, 'authenticated': False})
+        response['Cache-Control'] = 'private, no-store'
+        return response
 
-    return JsonResponse({
+    response = JsonResponse({
         'success': True,
         'authenticated': True,
         'session': _build_owner_admin_session_payload(owner, tenant),
     })
+    response['Cache-Control'] = 'private, no-store'
+    return response
 
 
 @require_http_methods(["POST"])

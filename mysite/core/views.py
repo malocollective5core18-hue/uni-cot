@@ -735,6 +735,334 @@ def _founder_timetable_source_payload():
     }
 
 
+def _timetable_diagnostic_response(request, operation, error_code, message, status, exception=None, source_version=None):
+    created = timezone.now()
+    error_id = f"UNI-TT-{created:%Y%m%d}-{uuid.uuid4().hex[:10].upper()}"
+    if source_version is None and exception is not None:
+        source_version = getattr(exception, 'source_version', None)
+    tenant = getattr(request, 'tenant', None)
+    user = request.session.get('service_user') or {}
+    context = {
+        'error_id': error_id,
+        'error_code': error_code,
+        'operation': operation,
+        'path': request.path,
+        'tenant_id': getattr(tenant, 'id', None),
+        'tenant_schema': getattr(tenant, 'schema_name', None),
+        'user_id': user.get('owner_id'),
+        'source_version': source_version,
+        'client_request_id': request.headers.get('X-Client-Request-ID', '')[:80],
+        'timestamp': created.isoformat(),
+        'exception_type': type(exception).__name__ if exception else None,
+    }
+    logger_method = logger.error if exception else logger.warning
+    logger_method(
+        'Timetable operation failed: %s', context,
+        exc_info=(type(exception), exception, exception.__traceback__) if exception else None,
+    )
+    response = JsonResponse({
+        'success': False,
+        'error': message,
+        'error_id': error_id,
+        'error_code': error_code,
+        'operation': operation,
+        'timestamp': created.isoformat(),
+    }, status=status)
+    response['X-Error-ID'] = error_id
+    response['Cache-Control'] = 'private, no-store'
+    return response
+
+
+def _read_owner_course_catalogue():
+    """Use the processed students-only source and cache parsing by source version."""
+    from .timetable_catalogue import parse_student_timetable
+
+    with schema_context(getattr(settings, 'PUBLIC_SCHEMA_NAME', 'public')):
+        source = FounderTimetableSource.objects.filter(pk=1).first()
+        if not source or not source.file:
+            return None, None
+        source_version = source.version
+        source_name = source.file.name
+        cache_key = f"owner_timetable_catalogue:{source_version}:{sha256(source_name.encode()).hexdigest()[:16]}"
+        indexed = cache.get(cache_key)
+        if indexed is None:
+            try:
+                file_handle = source.file.open('rb')
+                try:
+                    indexed = parse_student_timetable(file_handle, source.student_sheet_name)
+                finally:
+                    file_handle.close()
+            except Exception as error:
+                error.source_version = source_version
+                raise
+            cache.set(cache_key, indexed, 60 * 60)
+        return {
+            'filename': source.original_filename,
+            'student_sheet_name': source.student_sheet_name,
+            'version': source_version,
+        }, indexed
+
+
+def _normalized_timetable_identity(value):
+    return re.sub(r'\s+', ' ', str(value or '')).strip().casefold()
+
+
+@require_http_methods(['GET'])
+def api_owner_timetable_catalogue(request):
+    """Search actual student courses; workbook processing is cached per source version."""
+    tenant = getattr(request, 'tenant', None)
+    from service.views import _has_owner_admin_access
+    if not tenant or getattr(tenant, 'schema_name', None) in {None, '', 'public'} or not _has_owner_admin_access(request, tenant):
+        return _timetable_diagnostic_response(
+            request, 'course_catalogue', 'OWNER_PERMISSION_DENIED',
+            'Your owner session could not access this tenant course catalogue.', 403,
+        )
+    try:
+        source, indexed = _read_owner_course_catalogue()
+    except Exception as error:
+        return _timetable_diagnostic_response(
+            request, 'course_catalogue', 'STUDENT_WORKBOOK_READ_FAILED',
+            'Unable to read the processed student timetable. Retry or share this error ID with support.',
+            503, exception=error,
+        )
+    if not source:
+        return _timetable_diagnostic_response(
+            request, 'course_catalogue', 'STUDENT_WORKBOOK_MISSING',
+            'The student timetable has not been uploaded yet.', 404,
+        )
+
+    query = re.sub(r'\s+', ' ', request.GET.get('q', '')).strip().casefold()
+    if len(query) > 200:
+        return _timetable_diagnostic_response(
+            request, 'course_search', 'SEARCH_QUERY_TOO_LONG',
+            'Keep the course search under 200 characters and retry.', 400,
+            source_version=source['version'],
+        )
+    matching = []
+    for item in indexed.get('courses', []):
+        searchable = re.sub(
+            r'\s+', ' ', f"{item['code']} {item['title']} {item['cohort']}"
+        ).strip().casefold()
+        if not query or query in searchable:
+            matching.append(item)
+    matching.sort(key=lambda item: (item['cohort'].casefold(), item['code'].casefold(), item['title'].casefold()))
+
+    include_state = not query or request.GET.get('with_state') == '1'
+    state_row = TenantTimetableState.objects.filter(pk=1).first() if include_state else None
+    state_data = state_row.state if state_row and isinstance(state_row.state, dict) else {}
+    schedules = state_data.get('schedules', []) if isinstance(state_data.get('schedules'), list) else []
+    selected = state_data.get('configured_course')
+    first_schedule = next((item for item in schedules if isinstance(item, dict)), None)
+    if not isinstance(selected, dict) and first_schedule:
+        selected = {
+            'cohort': first_schedule.get('cohort', ''),
+            'code': first_schedule.get('code', ''),
+            'title': first_schedule.get('title', ''),
+        }
+    response = JsonResponse({
+        'success': True,
+        'source_version': source['version'],
+        'source_filename': source['filename'],
+        'student_sheet_name': source['student_sheet_name'],
+        'revision': (state_row.revision if state_row else 0) if include_state else None,
+        'configured_course': selected,
+        'total_matches': len(matching),
+        'courses': [{
+            'cohort': item['cohort'],
+            'code': item['code'],
+            'title': item['title'],
+            'availability': item['availability'][:4],
+            'availability_count': len(item['availability']),
+        } for item in matching[:50]],
+        'truncated': len(matching) > 50,
+    })
+    response['Cache-Control'] = 'private, no-store'
+    return response
+
+
+@require_http_methods(['PUT'])
+def api_owner_timetable_configuration(request):
+    """Save and publish one validated course/cohort timetable to this tenant."""
+    tenant = getattr(request, 'tenant', None)
+    from service.views import _has_owner_admin_access
+    if not tenant or getattr(tenant, 'schema_name', None) in {None, '', 'public'} or not _has_owner_admin_access(request, tenant):
+        return _timetable_diagnostic_response(
+            request, 'save_and_publish', 'OWNER_PERMISSION_DENIED',
+            'Your owner session could not save this tenant timetable.', 403,
+        )
+    try:
+        if len(request.body) > 65536:
+            return _timetable_diagnostic_response(
+                request, 'save_and_publish', 'REQUEST_TOO_LARGE',
+                'The course configuration request was too large.', 413,
+            )
+        body = json.loads(request.body or b'{}')
+        if not isinstance(body, dict):
+            raise ValueError('Expected a JSON object.')
+        cohort = str(body.get('cohort') or '').strip()
+        code = str(body.get('code') or '').strip()
+        title = str(body.get('title') or '').strip()
+        if isinstance(body.get('source_version'), bool) or isinstance(body.get('expected_revision'), bool):
+            raise ValueError('Boolean values are not valid revisions.')
+        source_version = int(body.get('source_version'))
+        expected_revision = int(body.get('expected_revision'))
+        if not cohort or not code or not title or source_version < 1 or expected_revision < 0:
+            raise ValueError('Required course identity or revision is invalid.')
+    except (json.JSONDecodeError, UnicodeDecodeError, TypeError, ValueError) as error:
+        return _timetable_diagnostic_response(
+            request, 'save_and_publish', 'INVALID_CONFIGURATION',
+            'Choose a course and retry saving its timetable.', 400, exception=error,
+        )
+
+    try:
+        source, indexed = _read_owner_course_catalogue()
+    except Exception as error:
+        return _timetable_diagnostic_response(
+            request, 'save_and_publish', 'STUDENT_WORKBOOK_READ_FAILED',
+            'The selected timetable could not be published because the source could not be read. Your previous configuration is unchanged.',
+            503, exception=error,
+        )
+    if not source:
+        return _timetable_diagnostic_response(
+            request, 'save_and_publish', 'STUDENT_WORKBOOK_MISSING',
+            'The timetable could not be published because the student source is missing. Your previous configuration is unchanged.',
+            409,
+        )
+    if source['version'] != source_version:
+        return _timetable_diagnostic_response(
+            request, 'save_and_publish', 'STALE_STUDENT_SOURCE',
+            'The timetable source changed. Refresh the course list before saving. Your previous configuration is unchanged.',
+            409, source_version=source['version'],
+        )
+
+    wanted = tuple(_normalized_timetable_identity(value) for value in (cohort, code, title))
+    selected = next((item for item in indexed.get('courses', []) if tuple(
+        _normalized_timetable_identity(item.get(key)) for key in ('cohort', 'code', 'title')
+    ) == wanted), None)
+    if not selected or not selected.get('schedules'):
+        return _timetable_diagnostic_response(
+            request, 'save_and_publish', 'COURSE_NOT_IN_SOURCE',
+            'That course is no longer present in the student timetable. Refresh the catalogue. Your previous configuration is unchanged.',
+            409, source_version=source_version,
+        )
+
+    try:
+        with transaction.atomic():
+            with schema_context(getattr(settings, 'PUBLIC_SCHEMA_NAME', 'public')):
+                locked_source = FounderTimetableSource.objects.select_for_update().filter(pk=1).values_list('version', flat=True).first()
+            if locked_source != source_version:
+                return _timetable_diagnostic_response(
+                    request, 'save_and_publish', 'STALE_STUDENT_SOURCE',
+                    'The timetable source changed before publication. Refresh the course list; your previous configuration is unchanged.',
+                    409, source_version=locked_source,
+                )
+            state_row, _created = TenantTimetableState.objects.select_for_update().get_or_create(
+                pk=1, defaults={'revision': 0},
+            )
+            if state_row.revision != expected_revision:
+                return _timetable_diagnostic_response(
+                    request, 'save_and_publish', 'REVISION_CONFLICT',
+                    'Another timetable change was saved. Refresh the configuration and try again; the previous timetable is unchanged.',
+                    409, source_version=source_version,
+                )
+
+            previous = state_row.state if isinstance(state_row.state, dict) else {}
+            previous_selection = previous.get('configured_course')
+            if not isinstance(previous_selection, dict):
+                existing = previous.get('schedules', [])
+                existing = existing if isinstance(existing, list) else []
+                previous_selection = {
+                    'cohort': existing[0].get('cohort', '') if existing and isinstance(existing[0], dict) else '',
+                    'code': existing[0].get('code', '') if existing and isinstance(existing[0], dict) else '',
+                    'title': existing[0].get('title', '') if existing and isinstance(existing[0], dict) else '',
+                }
+            same_course = tuple(
+                _normalized_timetable_identity(previous_selection.get(key))
+                for key in ('cohort', 'code', 'title')
+            ) == wanted
+            prior_schedules = previous.get('schedules', []) if isinstance(previous.get('schedules'), list) else []
+            previous_by_identity = {}
+            if same_course and state_row.source_version == source_version:
+                for item in prior_schedules:
+                    if not isinstance(item, dict):
+                        continue
+                    identity = (
+                        _normalized_timetable_identity(item.get('cohort')),
+                        _normalized_timetable_identity(item.get('code')),
+                        _normalized_timetable_identity(item.get('title')),
+                        item.get('originalDay') or item.get('day'),
+                        item.get('originalStartSlot', item.get('startSlot')),
+                    )
+                    previous_by_identity[identity] = item
+
+            published_schedules = []
+            for schedule in selected['schedules']:
+                identity = (
+                    _normalized_timetable_identity(schedule.get('cohort')),
+                    _normalized_timetable_identity(schedule.get('code')),
+                    _normalized_timetable_identity(schedule.get('title')),
+                    schedule.get('day'), schedule.get('startSlot'),
+                )
+                saved = dict(schedule)
+                old = previous_by_identity.get(identity)
+                if old:
+                    for key in (
+                        'venue', 'status', 'venueObtained', 'needsVenue', 'swapType',
+                        'swapUntil', 'swapPairId', 'originalDay', 'originalStartSlot',
+                    ):
+                        if key in old:
+                            saved[key] = old[key]
+                    if old.get('swapType'):
+                        saved['day'] = old.get('day', saved['day'])
+                        saved['startSlot'] = old.get('startSlot', saved['startSlot'])
+                published_schedules.append(saved)
+
+            venues = sorted({
+                str(item.get('venue')).strip()
+                for item in published_schedules
+                if item.get('venue')
+            })
+            new_state = {
+                'institutionTitle': str(indexed.get('institution_title') or '')[:255],
+                'sourceLabel': str(source['filename'] or 'Founder timetable')[:255],
+                'cohort': selected['cohort'][:100],
+                'configured_course': {
+                    'cohort': selected['cohort'],
+                    'code': selected['code'],
+                    'title': selected['title'],
+                },
+                'schedules': published_schedules,
+                'venues': venues[:500],
+                'lastSundayReview': previous.get('lastSundayReview') if same_course else None,
+                'published': True,
+                'sourceVersion': source_version,
+            }
+            state_row.state = new_state
+            state_row.source_version = source_version
+            state_row.updated_by_owner_id = getattr(tenant, 'owner_id', None)
+            state_row.revision += 1
+            state_row.save(update_fields=[
+                'state', 'source_version', 'updated_by_owner_id', 'revision', 'updated_at',
+            ])
+    except Exception as error:
+        return _timetable_diagnostic_response(
+            request, 'save_and_publish', 'TIMETABLE_SAVE_FAILED',
+            'The selected timetable could not be published. Your previous configuration is unchanged. Share this error ID with support.',
+            500, exception=error, source_version=source_version,
+        )
+
+    response = JsonResponse({
+        'success': True,
+        'published': True,
+        'revision': state_row.revision,
+        'source_version': source_version,
+        'configured_course': new_state['configured_course'],
+        'schedule_count': len(published_schedules),
+    })
+    response['Cache-Control'] = 'private, no-store'
+    return response
+
+
 def _founder_timetable_json(request_id, payload, status=200):
     response = JsonResponse(payload, status=status)
     response['X-Request-ID'] = request_id
@@ -762,14 +1090,33 @@ def api_timetable_state(request, *args, **kwargs):
         source_data = None
         exam_sources = {}
         source_lookup_failed = False
+        source_lookup_diagnostic = None
         try:
             with schema_context('public'):
                 source_data = _founder_timetable_source_payload()
                 from exams.services import exam_sources_metadata
                 exam_sources = exam_sources_metadata()
-        except (DatabaseError, OperationalError, ProgrammingError):
+        except (DatabaseError, OperationalError, ProgrammingError) as error:
             source_lookup_failed = True
-            logger.exception('Could not read shared timetable source metadata')
+            error_id = f"UNI-TT-{timezone.now():%Y%m%d}-{uuid.uuid4().hex[:10].upper()}"
+            source_lookup_diagnostic = {
+                'error_id': error_id,
+                'error_code': 'STUDENT_SOURCE_LOOKUP_FAILED',
+                'error': 'The shared student timetable source could not be checked.',
+            }
+            tenant = getattr(request, 'tenant', None)
+            user = request.session.get('service_user') or {}
+            logger.exception(
+                'Timetable operation failed: %s', {
+                    **source_lookup_diagnostic,
+                    'operation': 'timetable_state_read',
+                    'path': request.path,
+                    'tenant_id': getattr(tenant, 'id', None),
+                    'tenant_schema': getattr(tenant, 'schema_name', None),
+                    'user_id': user.get('owner_id'),
+                    'timestamp': timezone.now().isoformat(),
+                },
+            )
 
         is_real_tenant = bool(tenant and getattr(tenant, 'schema_name', None) not in {None, '', 'public'})
         state_row = TenantTimetableState.objects.filter(pk=1).first() if is_real_tenant else None
@@ -779,6 +1126,12 @@ def api_timetable_state(request, *args, **kwargs):
             owner_access = _has_owner_admin_access(request, tenant)
         else:
             owner_access = False
+        if request.GET.get('owner_check') == '1' and is_real_tenant and not owner_access:
+            return _timetable_diagnostic_response(
+                request, 'owner_timetable_access', 'OWNER_PERMISSION_DENIED',
+                'Your owner session could not be verified for this tenant. Sign in as the tenant owner and retry.',
+                403,
+            )
         state_matches_source = bool(
             state_row and source_data and state_row.source_version == source_data['version']
         )
@@ -837,13 +1190,16 @@ def api_timetable_state(request, *args, **kwargs):
             'exam_sources': exam_sources,
             'timetable_status': timetable_status,
             'published': published,
+            'owner_access': owner_access,
         }
+        if source_lookup_diagnostic:
+            response_data.update(source_lookup_diagnostic)
         access_scope = 'owner' if owner_access else 'reader'
         exam_versions = '-'.join(
             f'{source_type}{source.get("version", 0)}{int(bool(source.get("has_file")))}'
             for source_type, source in sorted(exam_sources.items())
         )
-        etag = f'"timetable-{response_data["source_version"]}-{response_data["revision"]}-{timetable_status}-{access_scope}-{exam_versions}"'
+        etag = f'"timetable-{response_data["source_version"]}-{response_data["revision"]}-{timetable_status}-{access_scope}-{exam_versions}-{int(bool(source_lookup_diagnostic))}"'
         if request.headers.get('If-None-Match') == etag:
             response = HttpResponseNotModified()
             response['ETag'] = etag
@@ -851,6 +1207,8 @@ def api_timetable_state(request, *args, **kwargs):
         response = JsonResponse(response_data)
         response['ETag'] = etag
         response['Cache-Control'] = 'private, no-cache'
+        if source_lookup_diagnostic:
+            response['X-Error-ID'] = source_lookup_diagnostic['error_id']
         return response
 
     if not tenant or getattr(tenant, 'schema_name', None) == 'public':
@@ -1009,21 +1367,33 @@ def api_tenant_timetable_source_file(request):
         return JsonResponse({'success': False, 'error': 'A tenant workspace is required'}, status=400)
     from service.views import _has_owner_admin_access
     if not _has_owner_admin_access(request, tenant):
-        return JsonResponse({'success': False, 'error': 'Owner access required'}, status=403)
+        return _timetable_diagnostic_response(
+            request, 'student_workbook_download', 'OWNER_PERMISSION_DENIED',
+            'Your owner session could not download this tenant timetable source.', 403,
+        )
 
     try:
         with schema_context('public'):
             source = FounderTimetableSource.objects.filter(pk=1).first()
             if not source or not source.file:
-                return JsonResponse({'success': False, 'error': 'No shared timetable workbook is available'}, status=404)
+                return _timetable_diagnostic_response(
+                    request, 'student_workbook_download', 'STUDENT_WORKBOOK_MISSING',
+                    'The student timetable source has not been uploaded.', 404,
+                )
             file_handle = source.file.open('rb')
             filename = Path(source.original_filename or source.file.name).name
-    except (DatabaseError, OperationalError, ProgrammingError):
-        logger.exception('Could not locate the shared timetable workbook for a tenant owner')
-        return JsonResponse({'success': False, 'error': 'The shared timetable workbook is unavailable'}, status=503)
-    except Exception:
-        logger.exception('Could not open the shared timetable workbook for a tenant owner')
-        return JsonResponse({'success': False, 'error': 'The shared timetable workbook is unavailable'}, status=503)
+    except (DatabaseError, OperationalError, ProgrammingError) as error:
+        return _timetable_diagnostic_response(
+            request, 'student_workbook_download', 'STUDENT_WORKBOOK_LOOKUP_FAILED',
+            'The student timetable source could not be located. Retry or share this error ID with support.',
+            503, exception=error,
+        )
+    except Exception as error:
+        return _timetable_diagnostic_response(
+            request, 'student_workbook_download', 'STUDENT_WORKBOOK_OPEN_FAILED',
+            'The student timetable file could not be opened. Retry or share this error ID with support.',
+            503, exception=error,
+        )
 
     content_type = (
         'application/vnd.ms-excel'
@@ -1033,6 +1403,7 @@ def api_tenant_timetable_source_file(request):
     response = FileResponse(file_handle, as_attachment=True, filename=filename, content_type=content_type)
     response['Cache-Control'] = 'private, no-store'
     response['X-Content-Type-Options'] = 'nosniff'
+    response['X-Request-ID'] = f"UNI-TT-{timezone.now():%Y%m%d}-{uuid.uuid4().hex[:10].upper()}"
     return response
 
 

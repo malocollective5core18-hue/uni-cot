@@ -136,8 +136,10 @@ class CrossDeviceLoginTests(CacheIsolationMixin, TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Timetable Source Not Uploaded")
         self.assertContains(response, "/t/timetable-status/501/")
-        self.assertContains(response, 'id="openOwnerTimetableDialog"')
-        self.assertContains(response, 'id="ownerTimetableDialog"')
+        self.assertContains(response, 'id="ownerCourseSearch"')
+        self.assertContains(response, 'id="openOwnerTimetableOverview"')
+        self.assertContains(response, 'id="ownerTimetableOverviewDialog"')
+        self.assertContains(response, '/api/timetable/catalogue/')
         self.assertContains(
             response,
             f"/t/timetable-status/501/{tenant.tenant_key}/timetable/",
@@ -698,6 +700,9 @@ class OwnerAdminLoginTests(CacheIsolationMixin, TestCase):
         mocked_get_tenant.return_value = SimpleNamespace(
             id=3,
             subdomain="nit",
+            tenant_key="K" * 20,
+            name="NIT",
+            owner_id=owner.id,
             owner=owner,
             is_active=True,
         )
@@ -718,5 +723,49 @@ class OwnerAdminLoginTests(CacheIsolationMixin, TestCase):
                     "email": owner.email,
                     "program_name": owner.program_name,
                 },
+                "session": {
+                    "authenticated": True,
+                    "owner": {
+                        "id": owner.id,
+                        "email": owner.email,
+                        "program_name": owner.program_name,
+                    },
+                    "tenant": {
+                        "id": 3,
+                        "name": "NIT",
+                        "subdomain": "nit",
+                        "tenant_key": "K" * 20,
+                        "path_base": f"/t/nit/3/{'K' * 20}",
+                    },
+                },
             },
         )
+
+    def test_owner_session_resolves_active_tenant_from_public_system_path(self):
+        owner = OwnerUser.objects.create(
+            email="public-system-owner@example.com",
+            program_name="NIT Public System",
+            password=make_password("secret123"),
+            is_owner=True,
+            is_active=True,
+        )
+        tenant = CRTenant.objects.create(
+            name="NIT Public System",
+            schema_name="nit_public_system_owner",
+            subdomain="nit-public-system-owner",
+            tenant_key="Q" * 20,
+            owner=owner,
+            is_active=True,
+            provisioning_state=CRTenant.PROVISIONING_READY,
+        )
+        session = self.client.session
+        session["service_user"] = {"user_type": "owner", "owner_id": owner.id}
+        session["tenant_id"] = tenant.id
+        session.save()
+
+        response = self.client.get(reverse("service:api_owner_admin_session"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["authenticated"], True)
+        self.assertEqual(response.json()["session"]["tenant"]["id"], tenant.id)
+        self.assertEqual(response["Cache-Control"], "private, no-store")
