@@ -98,6 +98,93 @@ class FounderWorkbookValidationTests(SimpleTestCase):
         upload = self._upload(['students', 'Lecturer'], populated_sheet='students')
         self.assertEqual(views._validate_student_timetable_workbook(upload, 'students'), 'students')
 
+    def test_reduced_artifact_keeps_student_sheet_and_removes_lecturer_data(self):
+        from openpyxl import Workbook, load_workbook
+        from core.student_workbooks import prepare_student_workbook
+
+        output = BytesIO()
+        workbook = Workbook()
+        workbook.active.title = 'students'
+        workbook.active['A1'] = 'NATIONAL INSTITUTE OF TRANSPORT'
+        workbook.create_sheet('Lecturer')['A1'] = 'Lecturer-only data'
+        workbook.create_sheet('Other')['A1'] = 'Other unnecessary data'
+        workbook.save(output)
+        upload = SimpleUploadedFile('timetable.xlsx', output.getvalue())
+        artifact = prepare_student_workbook(upload, 'students')
+        reduced = load_workbook(BytesIO(artifact.content), read_only=True, data_only=True)
+        self.assertEqual(reduced.sheetnames, ['students'])
+        self.assertEqual(reduced['students']['A1'].value, 'NATIONAL INSTITUTE OF TRANSPORT')
+        self.assertEqual(artifact.worksheet_count_before, 3)
+        self.assertEqual(artifact.worksheet_count_after, 1)
+        self.assertEqual(artifact.original_bytes - artifact.reduced_bytes, artifact.bytes_saved)
+        reduced.close()
+        from zipfile import ZipFile
+        with ZipFile(BytesIO(artifact.content)) as package:
+            worksheet_parts = [
+                name for name in package.namelist()
+                if name.startswith('xl/worksheets/sheet') and name.endswith('.xml')
+            ]
+            self.assertEqual(len(worksheet_parts), 1)
+            package_bytes = b''.join(package.read(name) for name in package.namelist())
+            self.assertNotIn(b'Lecturer-only data', package_bytes)
+            self.assertNotIn(b'Lecturer', package_bytes)
+
+    def test_reduction_preserves_student_styles_merges_dates_and_local_formulas(self):
+        from datetime import datetime
+        from openpyxl import Workbook, load_workbook
+        from openpyxl.styles import PatternFill
+        from core.student_workbooks import prepare_student_workbook
+
+        output = BytesIO()
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.title = 'Students'
+        sheet['A1'] = 'Course'
+        sheet['A1'].fill = PatternFill(fill_type='solid', fgColor='FFFF00')
+        sheet['B1'] = datetime(2026, 12, 1)
+        sheet['B1'].number_format = 'dd/mm/yyyy'
+        sheet.merge_cells('C1:D1')
+        sheet['C1'] = 'Combined student timetable heading'
+        sheet['E1'] = '=1+1'
+        workbook.create_sheet('Lecturer')['A1'] = 'remove me'
+        workbook.save(output)
+
+        artifact = prepare_student_workbook(SimpleUploadedFile('timetable.xlsx', output.getvalue()), 'Students')
+        reduced = load_workbook(BytesIO(artifact.content), data_only=False)
+        student_sheet = reduced['Students']
+        self.assertEqual(student_sheet['A1'].fill.fgColor.rgb, '00FFFF00')
+        self.assertEqual(student_sheet['B1'].value, datetime(2026, 12, 1))
+        self.assertEqual(student_sheet['B1'].number_format, 'dd/mm/yyyy')
+        self.assertIn('C1:D1', {str(merged) for merged in student_sheet.merged_cells.ranges})
+        self.assertEqual(student_sheet['E1'].value, '=1+1')
+        self.assertEqual(reduced.sheetnames, ['Students'])
+        reduced.close()
+
+    def test_student_sheet_is_required_for_manual_fallback_and_lecturer_is_excluded(self):
+        from core.student_workbooks import StudentWorkbookError, prepare_student_workbook
+
+        upload = self._upload(['Sheet1', 'Lecturer', 'Notes'], populated_sheet='Sheet1')
+        artifact = prepare_student_workbook(upload, 'Sheet1')
+        self.assertEqual(artifact.sheet_name, 'Sheet1')
+        with self.assertRaisesRegex(StudentWorkbookError, 'explicitly select'):
+            prepare_student_workbook(upload, '')
+        with self.assertRaisesRegex(StudentWorkbookError, 'Lecturer'):
+            prepare_student_workbook(upload, 'Lecturer')
+
+    def test_student_sheet_formula_cannot_depend_on_removed_lecturer_sheet(self):
+        from openpyxl import Workbook
+        from core.student_workbooks import StudentWorkbookError, prepare_student_workbook
+
+        output = BytesIO()
+        workbook = Workbook()
+        workbook.active.title = 'Students'
+        workbook.active['A1'] = '=Lecturer!A1'
+        workbook.create_sheet('Lecturer')['A1'] = 'private lecturer data'
+        workbook.save(output)
+        upload = SimpleUploadedFile('timetable.xlsx', output.getvalue())
+        with self.assertRaisesRegex(StudentWorkbookError, 'depend on another worksheet'):
+            prepare_student_workbook(upload, 'Students')
+
     def test_lecturer_only_and_empty_student_sheets_are_rejected(self):
         lecturer_only = self._upload(['Lecturer'], populated_sheet='Lecturer')
         with self.assertRaisesRegex(ValueError, 'student'):
@@ -947,13 +1034,24 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
         self.assertIn('id="founderWorkbookReviewDialog"', founder)
         self.assertIn('id="founderWorkbookSheetList"', founder)
         self.assertIn('id="founderStudentSheetSelect"', founder)
-        self.assertIn('var selectableNames = namedStudentSheets;', founder)
-        self.assertIn("response.headers.get('content-type')", founder)
+        self.assertIn('names.filter(function(name) { return !name.toLowerCase().includes(\'lecturer\'); })', founder)
+        self.assertIn('Upload sent. Waiting for server validation, worksheet reduction and save', founder)
+        self.assertIn('processing.worksheet_count_before', founder)
+        self.assertIn("response.getResponseHeader('content-type')", founder)
         self.assertIn('id="founderWorkbookProgress"', founder)
         self.assertIn('X-Request-ID', (settings.BASE_DIR / 'mysite/core/views.py').read_text())
         self.assertIn('.fc-upload-status.is-success', founder)
         self.assertIn('.fc-upload-status.is-error', founder)
         self.assertIn('Configure academic timetable', owner)
+
+        timetable_content = (templates / 'timetable/_content.html').read_text()
+        self.assertIn('id="openCourseCatalogueBtn"', timetable_content)
+        self.assertIn('id="courseCatalogueDialog"', timetable_content)
+        self.assertIn('id="courseCatalogueSearch"', timetable_content)
+        self.assertIn('course code, course name or cohort', timetable_content)
+        self.assertIn('function renderCourseCatalogue(query = \'\')', timetable_scripts)
+        self.assertIn('function selectCatalogueCourse(scheduleId)', timetable_scripts)
+        self.assertIn('handleScheduleClick(selected.id)', timetable_scripts)
 
     def test_schedule_management_uses_native_timetable_section(self):
         source = (settings.BASE_DIR / 'templates' / 'system_index.html').read_text()
@@ -2360,13 +2458,26 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
             })
             request.user = user
             request.tenant = SimpleNamespace(schema_name='public')
-            with patch.object(PrivateWorkbookCloudinaryStorage, '_save', return_value='media/private_workbooks/test/replacement.xlsx'):
+            stored_workbook = {}
+            def capture_reduced_upload(_storage, name, content):
+                stored_workbook['bytes'] = content.read()
+                content.seek(0)
+                stored_workbook['name'] = name
+                return 'media/private_workbooks/test/replacement.xlsx'
+
+            with patch.object(PrivateWorkbookCloudinaryStorage, '_save', new=capture_reduced_upload):
                 with schema_context('public'):
                     with assert_application_queries(self, application_queries=3, schema_switches=3):
                         response = views.api_founder_timetable_source(request)
             self.assertEqual(response.status_code, 200)
+            from openpyxl import load_workbook
+            reduced = load_workbook(BytesIO(stored_workbook['bytes']), read_only=True, data_only=True)
+            self.assertEqual(reduced.sheetnames, ['students'])
+            reduced.close()
         self.assertGreater(json.loads(response.content)['data']['version'], 8)
         self.assertEqual(json.loads(response.content)['data']['student_sheet_name'], 'students')
+        self.assertEqual(json.loads(response.content)['processing']['worksheet_count_before'], 2)
+        self.assertEqual(json.loads(response.content)['processing']['worksheet_count_after'], 1)
         with schema_context('public'):
             saved_source = FounderTimetableSource.objects.get(pk=1)
             self.assertEqual(saved_source.student_sheet_name, 'students')
@@ -2389,7 +2500,7 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
         with schema_context('public'):
             response = views.api_founder_timetable_source(request)
         self.assertEqual(response.status_code, 400)
-        self.assertIn('Students worksheet', json.loads(response.content)['error'])
+        self.assertIn('Lecturer', json.loads(response.content)['error'])
         self.assertTrue(response['X-Request-ID'])
 
         request = RequestFactory().post('/api/founder/timetable-source/', {

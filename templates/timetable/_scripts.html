@@ -476,6 +476,68 @@ window.UniCotTimetable = (() => {
         return state.schedules.filter(s => s.cohort === state.cohort);
       }
 
+      function renderCourseCatalogue(query = '') {
+        const results = document.getElementById('courseCatalogueResults');
+        const status = document.getElementById('courseCatalogueStatus');
+        if (!results || !status) return;
+        const normalized = String(query || '').trim().toLowerCase();
+        const unique = new Map();
+        state.schedules.filter(item => !item.temp).forEach(item => {
+          const key = `${item.cohort}|${item.code}|${item.title}`;
+          if (!unique.has(key)) unique.set(key, item);
+        });
+        const courses = Array.from(unique.values()).filter(item => {
+          const searchable = `${item.code} ${item.title} ${item.cohort}`.toLowerCase();
+          return !normalized || searchable.includes(normalized);
+        }).sort((a, b) => `${a.cohort} ${a.code} ${a.title}`.localeCompare(`${b.cohort} ${b.code} ${b.title}`));
+        results.replaceChildren();
+        status.textContent = normalized
+          ? `${courses.length} matching course${courses.length === 1 ? '' : 's'}${courses.length > 30 ? ' (showing first 30)' : ''}. Select one to open its cohort and lesson controls.`
+          : `${courses.length} course${courses.length === 1 ? '' : 's'} available across the uploaded student timetable. Search by code, name or cohort.`;
+        if (!courses.length) {
+          const empty = document.createElement('p');
+          empty.textContent = normalized ? 'No courses match that search.' : 'No student courses are available yet.';
+          results.appendChild(empty);
+          return;
+        }
+        courses.slice(0, 30).forEach(item => {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'course-catalogue-result';
+          button.setAttribute('role', 'option');
+          button.dataset.scheduleId = item.id;
+          const title = document.createElement('strong');
+          title.textContent = `${item.code || 'Course'} · ${item.title || 'Untitled course'}`;
+          const details = document.createElement('small');
+          details.textContent = `${item.cohort} · ${item.day} · ${formatTimeRange(item.startSlot, item.duration)} · ${item.venue || 'Venue not set'}`;
+          button.append(title, details);
+          results.appendChild(button);
+        });
+      }
+
+      function selectCatalogueCourse(scheduleId) {
+        const selected = state.schedules.find(item => item.id === scheduleId && !item.temp);
+        if (!selected) return;
+        state.cohort = selected.cohort;
+        state.cohortFilter = '';
+        const cohortSearch = document.getElementById('cohortSearch');
+        if (cohortSearch) cohortSearch.value = '';
+        populateCohortDropdown();
+        const classSelect = document.getElementById('classSelect');
+        if (classSelect) classSelect.value = selected.cohort;
+        cancelSwitchMode();
+        render();
+        const dialog = document.getElementById('courseCatalogueDialog');
+        if (dialog && dialog.open) dialog.close();
+        const block = Array.from(document.querySelectorAll('.schedule-block')).find(item => item.dataset.id === String(selected.id));
+        if (block) {
+          block.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
+          block.classList.add('highlight-match');
+          setTimeout(() => block.classList.remove('highlight-match'), 1800);
+          handleScheduleClick(selected.id);
+        }
+      }
+
       function showToast(message, type = 'success') {
         const container = document.getElementById('toastContainer');
         const toast = document.createElement('div');
@@ -1755,6 +1817,23 @@ window.UniCotTimetable = (() => {
           state.cohort = e.target.value;
           cancelSwitchMode();
           render();
+        });
+
+        const courseDialog = document.getElementById('courseCatalogueDialog');
+        const openCourseCatalogue = document.getElementById('openCourseCatalogueBtn');
+        const closeCourseCatalogue = document.getElementById('closeCourseCatalogueBtn');
+        const courseSearch = document.getElementById('courseCatalogueSearch');
+        const courseResults = document.getElementById('courseCatalogueResults');
+        if (openCourseCatalogue && courseDialog) openCourseCatalogue.addEventListener('click', () => {
+          renderCourseCatalogue(courseSearch ? courseSearch.value : '');
+          if (!courseDialog.open) courseDialog.showModal();
+          if (courseSearch) courseSearch.focus();
+        });
+        if (closeCourseCatalogue && courseDialog) closeCourseCatalogue.addEventListener('click', () => courseDialog.close());
+        if (courseSearch) courseSearch.addEventListener('input', () => renderCourseCatalogue(courseSearch.value));
+        if (courseResults) courseResults.addEventListener('click', event => {
+          const option = event.target.closest('[data-schedule-id]');
+          if (option) selectCatalogueCourse(option.dataset.scheduleId);
         });
 
         const weekSelect = document.getElementById('weekSelect');

@@ -14,6 +14,7 @@
         <label for="cohortSearch">Find</label>
         <input type="text" id="cohortSearch" placeholder="e.g. CICT, BAE..." style="width: 115px;" />
       </div>
+      {% if can_manage_timetable %}<button type="button" class="btn btn-ghost" id="openCourseCatalogueBtn" aria-haspopup="dialog" aria-controls="courseCatalogueDialog">Search courses</button>{% endif %}
 
       <div class="control-pill manager-class-label" style="display:none"><label>Schedule</label><span>All classes</span></div>
 
@@ -103,6 +104,22 @@
     </section>
 
   </main>
+
+  {% if can_manage_timetable %}
+  <dialog class="course-catalogue-dialog" id="courseCatalogueDialog" aria-labelledby="courseCatalogueTitle">
+    <div class="course-catalogue-header">
+      <div>
+        <h2 id="courseCatalogueTitle">Student course catalogue</h2>
+        <p>Search the uploaded student timetable by course code, course name or cohort.</p>
+      </div>
+      <button type="button" class="btn btn-ghost" id="closeCourseCatalogueBtn" aria-label="Close course catalogue">Close</button>
+    </div>
+    <label for="courseCatalogueSearch">Course or cohort</label>
+    <input id="courseCatalogueSearch" type="search" autocomplete="off" placeholder="e.g. AEU 08101, Transport Economics, BAE (65)">
+    <p id="courseCatalogueStatus" role="status" aria-live="polite">Courses load from the selected student timetable source.</p>
+    <div id="courseCatalogueResults" role="listbox" aria-label="Matching student courses"></div>
+  </dialog>
+  {% endif %}
 
   <!-- Schedule Action Popover -->
   <div class="modal-backdrop" id="scheduleModal">

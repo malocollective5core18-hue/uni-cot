@@ -2521,6 +2521,7 @@ body.fc-active {
   var timetableInspectionGeneration = 0;
   var timetableRetryMethod = null;
   var timetableUploadActive = false;
+  var timetableUploadRequest = null;
   function setTimetableUploadStatus(message, state) {
     timetableStatus.textContent = message;
     timetableStatus.className = 'fc-upload-status is-' + state;
@@ -2538,7 +2539,7 @@ body.fc-active {
     document.getElementById('founderWorkbookImport').disabled = !hasSheet || timetableUploadActive;
     document.getElementById('founderTimetableUpload').disabled = !timetableWorkbook || timetableUploadActive;
     if (!hasSheet) {
-      document.getElementById('founderStudentSheetHint').textContent = 'The workbook must contain a populated Students worksheet.';
+      document.getElementById('founderStudentSheetHint').textContent = 'Choose a populated worksheet that contains the student timetable. Lecturer worksheets are not available.';
       timetableSheetPreview.textContent = 'No worksheet preview available.';
       setTimetableUploadStatus('Choose the worksheet that contains the student timetable before importing.', 'info');
       return;
@@ -2550,9 +2551,10 @@ body.fc-active {
     timetableSheetPreview.textContent = preview.length
       ? preview.map(function(row) { return row.map(function(cell) { return String(cell || '').trim(); }).filter(Boolean).join(' · '); }).join('\n')
       : 'This worksheet has no previewable rows.';
-    document.getElementById('founderStudentSheetHint').textContent = timetableSelectedSheetName.toLowerCase().includes('student')
-      ? 'This worksheet name identifies it as the student timetable.'
-      : 'Only this student-named worksheet can be imported. Lecturer worksheets are excluded.';
+    var hasStudentLabel = timetableSelectedSheetName.toLowerCase().includes('student');
+    document.getElementById('founderStudentSheetHint').textContent = hasStudentLabel
+      ? 'This worksheet name identifies it as the student timetable. Other sheets will be removed from the stored workbook.'
+      : 'No sheet is named Student. You selected this worksheet for the student timetable; Lecturer sheets are excluded and other sheets will be removed.';
     setTimetableUploadStatus('Workbook inspected. Review the worksheet list and confirm the student timetable.', 'success');
   }
   async function inspectFounderTimetableFile() {
@@ -2602,7 +2604,9 @@ body.fc-active {
       placeholder.textContent = 'Choose the student timetable worksheet';
       timetableSheetSelect.appendChild(placeholder);
       var namedStudentSheets = names.filter(function(name) { return name.toLowerCase().includes('student'); });
-      var selectableNames = namedStudentSheets;
+      var selectableNames = namedStudentSheets.length
+        ? namedStudentSheets
+        : names.filter(function(name) { return !name.toLowerCase().includes('lecturer'); });
       selectableNames.forEach(function(name) {
         var option = document.createElement('option');
         option.value = name;
@@ -2616,7 +2620,8 @@ body.fc-active {
         if (typeof timetableReviewDialog.showModal === 'function') timetableReviewDialog.showModal();
         else timetableReviewDialog.setAttribute('open', '');
       }
-      if (!studentSheet) setTimetableUploadStatus('This workbook has no Students worksheet. Rename or correct the workbook before importing.', 'error');
+      if (!namedStudentSheets.length && selectableNames.length) setTimetableUploadStatus('No worksheet is named Student. Select the sheet containing the student timetable; Lecturer sheets cannot be selected.', 'info');
+      else if (!selectableNames.length) setTimetableUploadStatus('This workbook has no student worksheet available for review. The only worksheets appear to be Lecturer sheets.', 'error');
       else if (namedStudentSheets.length > 1) setTimetableUploadStatus('Several student worksheets were found. Select the correct Students worksheet explicitly.', 'info');
     } catch (error) {
       if (inspectionGeneration !== timetableInspectionGeneration || file !== timetableFile.files[0]) return;
@@ -2629,6 +2634,10 @@ body.fc-active {
   timetableFile.addEventListener('change', inspectFounderTimetableFile);
   timetableSheetSelect.addEventListener('change', updateStudentSheetPreview);
   document.getElementById('founderWorkbookCancel').addEventListener('click', function() {
+    if (timetableUploadRequest) {
+      timetableUploadRequest.abort();
+      return;
+    }
     if (typeof timetableReviewDialog.close === 'function') timetableReviewDialog.close();
     else timetableReviewDialog.removeAttribute('open');
   });
@@ -2668,39 +2677,70 @@ body.fc-active {
     document.getElementById('founderWorkbookImport').disabled = true;
     timetableFile.disabled = true;
     timetableSheetSelect.disabled = true;
-    document.getElementById('founderWorkbookCancel').disabled = true;
+    document.getElementById('founderWorkbookCancel').disabled = method !== 'POST';
+    document.getElementById('founderWorkbookCancel').textContent = method === 'POST' ? 'Cancel upload' : 'Cancel';
     timetableDeleteButton.disabled = true;
     timetableRetry.disabled = true;
     try {
-      var options = { method: method, headers: { 'X-CSRFToken': founderCsrf() } };
+      var requestBody = null;
       if (method === 'POST') {
         if (!timetableFile.files[0]) throw new Error('Choose an Excel workbook first.');
         if (!timetableSelectedSheetName || !timetableWorkbook) throw new Error('Inspect the workbook and select its student timetable worksheet first.');
         var data = new FormData();
         data.append('file', timetableFile.files[0]);
         data.append('student_sheet_name', timetableSelectedSheetName);
-        options.body = data;
-        if (dialogProgressText) dialogProgressText.textContent = 'Uploading the Students worksheet source and saving it…';
+        requestBody = data;
+        if (dialogProgressText) dialogProgressText.textContent = 'Uploading the selected workbook…';
       }
-      var response = await fetch('/api/founder/timetable-source/', options);
-      var contentType = response.headers.get('content-type') || '';
-      var responseText = await response.text();
+      var response = await new Promise(function(resolve, reject) {
+        var xhr = new XMLHttpRequest();
+        timetableUploadRequest = xhr;
+        xhr.open(method, '/api/founder/timetable-source/');
+        xhr.timeout = 300000;
+        xhr.setRequestHeader('X-CSRFToken', founderCsrf());
+        xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
+        if (method === 'POST') {
+          xhr.upload.onprogress = function(event) {
+            if (event.lengthComputable && dialogProgressText) {
+              var percent = Math.min(100, Math.round(event.loaded * 100 / event.total));
+              dialogProgressText.textContent = 'Uploading selected workbook: ' + percent + '%';
+              if (percent === 100) setTimetableUploadStatus('Upload sent. Waiting for server validation, worksheet reduction and save…', 'loading');
+            }
+          };
+        }
+        xhr.onload = function() { resolve(xhr); };
+        xhr.onerror = function() { reject(new TypeError('Network connection interrupted')); };
+        xhr.ontimeout = function() { reject(new Error('Upload timed out after five minutes. Check the current source before retrying.')); };
+        xhr.onabort = function() {
+          var error = new Error('Upload stopped. Check the current source status before retrying.');
+          error.name = 'AbortError';
+          reject(error);
+        };
+        xhr.send(requestBody);
+      });
+      timetableUploadRequest = null;
+      var contentType = response.getResponseHeader('content-type') || '';
+      var responseText = response.responseText || '';
       var payload = null;
       if (contentType.toLowerCase().includes('application/json')) {
         try { payload = JSON.parse(responseText); } catch (parseError) { payload = null; }
       }
-      if (!response.ok || !payload || !payload.success) {
-        var requestId = response.headers.get('x-request-id');
+      if (response.status < 200 || response.status >= 300 || !payload || !payload.success) {
+        var requestId = response.getResponseHeader('x-request-id');
         if (payload && payload.error) throw new Error(payload.error);
         if (response.status === 401 || response.status === 403) throw new Error('Your founder session is missing or has expired. Sign in again and retry.');
         if (response.status === 413) throw new Error('The workbook is too large. Choose an XLSX file no larger than 25 MB.');
-        if (response.status === 400 || response.status === 422) throw new Error('The workbook could not be validated. Confirm it is a valid XLSX with a populated Students worksheet.');
-        if (response.status === 502) throw new Error('Workbook storage failed. The previous timetable source was kept. Retry after checking the storage service.' + (requestId ? ' Reference: ' + requestId : ''));
+        if (response.status === 400 || response.status === 422) throw new Error('The workbook could not be validated. Confirm it is a valid XLSX with a populated student worksheet.');
+        if (response.status === 502) throw new Error('Workbook storage failed. The previous source was kept. Retry after checking the storage service.' + (requestId ? ' Reference: ' + requestId : ''));
         if (response.status >= 500) throw new Error('The server could not save the timetable source. The previous source was kept.' + (requestId ? ' Reference: ' + requestId : ''));
         throw new Error('The server returned an unexpected response (HTTP ' + response.status + '). Retry or contact support.');
       }
-      setTimetableUploadStatus(payload.data ? 'Workbook imported successfully: ' + payload.data.filename + (payload.data.student_sheet_name ? ' · Student worksheet: ' + payload.data.student_sheet_name : '') : 'Timetable source removed.', 'success');
-      if (dialogProgressText) dialogProgressText.textContent = 'Workbook saved successfully.';
+      var processing = payload.processing;
+      var reductionSummary = processing
+        ? ' · ' + processing.worksheet_count_before + ' worksheets → ' + processing.worksheet_count_after + ' · ' + (processing.bytes_saved >= 0 ? Math.round(processing.bytes_saved / 1024) + ' KB saved (' + processing.reduction_percent + '%)' : Math.round(Math.abs(processing.bytes_saved) / 1024) + ' KB larger after reduction')
+        : '';
+      setTimetableUploadStatus(payload.data ? 'Student timetable saved: ' + payload.data.filename + (payload.data.student_sheet_name ? ' · ' + payload.data.student_sheet_name : '') + reductionSummary : 'Timetable source removed.', 'success');
+      if (dialogProgressText) dialogProgressText.textContent = 'Server validated, reduced and saved the selected student worksheet.';
       timetableRetry.hidden = true;
       timetableRetryMethod = null;
       document.getElementById('founderTimetableDelete').disabled = !payload.data;
@@ -2712,8 +2752,11 @@ body.fc-active {
       if (timetableReviewDialog.open && typeof timetableReviewDialog.close === 'function') timetableReviewDialog.close();
     } catch (error) {
       timetableDeleteButton.disabled = deleteWasDisabled;
-      var message = error && error.name === 'TypeError'
-        ? 'The network connection was interrupted. The previous source was kept; check your connection and retry.'
+      timetableUploadRequest = null;
+      var message = error && error.name === 'AbortError'
+        ? error.message
+        : error && error.name === 'TypeError'
+        ? 'The network connection was interrupted. Check the current source status, then retry.'
         : error.message;
       setTimetableUploadStatus('Unable to update the timetable source: ' + message, 'error');
       if (dialogProgressText) dialogProgressText.textContent = 'Import failed. Review the error and retry.';
@@ -2731,6 +2774,7 @@ body.fc-active {
       timetableFile.disabled = false;
       timetableSheetSelect.disabled = false;
       document.getElementById('founderWorkbookCancel').disabled = false;
+      document.getElementById('founderWorkbookCancel').textContent = 'Cancel';
       document.getElementById('founderTimetableUpload').disabled = !timetableWorkbook;
       document.getElementById('founderWorkbookImport').disabled = !(timetableWorkbook && timetableSelectedSheetName);
       timetableRetry.disabled = false;

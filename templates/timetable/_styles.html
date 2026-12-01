@@ -18,6 +18,17 @@
 #timetableDashboardSection.timetable-reader #scheduleModal .action-stack{display:none!important}
 #timetableDashboardSection.timetable-reader .switch-banner,
 #timetableDashboardSection.timetable-reader .coach-bar{display:none!important}
+.course-catalogue-dialog{width:min(680px,calc(100vw - 24px));max-height:min(82vh,760px);margin:auto;padding:18px;border:1px solid var(--border-hairline);border-radius:14px;background:#171a2e;color:var(--text-primary);box-shadow:var(--shadow-lg)}
+.course-catalogue-dialog::backdrop{background:rgba(3,7,18,.72);backdrop-filter:blur(3px)}
+.course-catalogue-header{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:14px}
+.course-catalogue-header h2{font-size:1.1rem}.course-catalogue-header p{color:var(--text-muted);margin-top:4px}
+.course-catalogue-dialog>label{display:block;margin-bottom:5px;font-weight:600}
+.course-catalogue-dialog>input{width:100%;min-height:40px;padding:8px 10px;border:1px solid var(--border-hairline);border-radius:8px;background:#0f1220;color:var(--text-primary)}
+#courseCatalogueStatus{margin:10px 0;color:var(--text-muted)}
+#courseCatalogueResults{display:grid;gap:7px;max-height:52vh;overflow:auto}
+.course-catalogue-result{display:flex;flex-direction:column;align-items:flex-start;gap:3px;width:100%;padding:10px;border:1px solid var(--border-hairline);border-radius:8px;background:#11182a;color:var(--text-primary);text-align:left;cursor:pointer}
+.course-catalogue-result:hover,.course-catalogue-result:focus-visible{border-color:var(--accent);outline:2px solid transparent;background:#1b2540}
+.course-catalogue-result small{color:var(--text-muted)}
 #timetableDashboardSection.timetable-empty-state .topbar,
 #timetableDashboardSection.timetable-empty-state .switch-banner,
 #timetableDashboardSection.timetable-empty-state .coach-bar,

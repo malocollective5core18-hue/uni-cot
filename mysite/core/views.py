@@ -2,7 +2,6 @@ import json
 import logging
 import re
 import uuid
-import zipfile
 from hashlib import sha256
 from datetime import datetime
 from pathlib import Path
@@ -13,6 +12,7 @@ from django.contrib import messages
 from django.contrib.auth import get_user_model, login as auth_login, logout as auth_logout
 from django.contrib.auth.hashers import make_password
 from django.core.cache import cache
+from django.core.files.base import ContentFile
 from django.core.exceptions import ObjectDoesNotExist
 from django.core.paginator import Paginator
 from django.db import DatabaseError, IntegrityError, OperationalError, ProgrammingError, connection, transaction
@@ -43,6 +43,7 @@ from .models import (
     UserGroupMember,
 )
 from .permissions import is_public_founder_staff_request
+from .student_workbooks import StudentWorkbookError, prepare_student_workbook
 from customers.models import (
     CRTenant,
     Domain,
@@ -749,43 +750,8 @@ def _delete_old_timetable_source(storage, name, request_id):
 
 
 def _validate_student_timetable_workbook(upload, selected_sheet_name):
-    """Validate an XLSX and confirm the selected non-empty student sheet exists."""
-    from openpyxl import load_workbook
-
-    try:
-        upload.seek(0)
-        with zipfile.ZipFile(upload) as archive:
-            if sum(member.file_size for member in archive.infolist()) > 250 * 1024 * 1024:
-                raise ValueError('The expanded workbook is too large to process safely.')
-            bad_member = archive.testzip()
-            if bad_member:
-                raise ValueError('The workbook archive is damaged.')
-        upload.seek(0)
-        workbook = load_workbook(upload, read_only=True, data_only=True)
-    except ValueError:
-        raise
-    except Exception as exc:
-        raise ValueError('The uploaded file is not a valid, readable .xlsx workbook.') from exc
-    try:
-        student_sheets = [name for name in workbook.sheetnames if 'student' in name.casefold()]
-        if not student_sheets:
-            raise ValueError('The workbook must contain a worksheet with “student” in its name.')
-        if selected_sheet_name not in student_sheets:
-            if len(student_sheets) == 1:
-                selected_sheet_name = student_sheets[0]
-            else:
-                raise ValueError('Choose one of the student worksheets listed in the workbook.')
-        sheet = workbook[selected_sheet_name]
-        has_data = any(
-            any(value is not None and str(value).strip() for value in row)
-            for row in sheet.iter_rows(values_only=True)
-        )
-        if not has_data:
-            raise ValueError('The selected Students worksheet is empty.')
-        return selected_sheet_name
-    finally:
-        workbook.close()
-        upload.seek(0)
+    """Validate a workbook using the same reduction path as the upload endpoint."""
+    return prepare_student_workbook(upload, selected_sheet_name).sheet_name
 
 
 @require_http_methods(['GET', 'PUT'])
@@ -1072,8 +1038,9 @@ def api_founder_timetable_source(request, *args, **kwargs):
         if len(student_sheet_name) > 100:
             return _founder_timetable_json(request_id, {'success': False, 'error': 'The selected worksheet name is too long.'}, status=400)
         try:
-            student_sheet_name = _validate_student_timetable_workbook(upload, student_sheet_name)
-        except ValueError as exc:
+            artifact = prepare_student_workbook(upload, student_sheet_name)
+            student_sheet_name = artifact.sheet_name
+        except StudentWorkbookError as exc:
             return _founder_timetable_json(request_id, {'success': False, 'error': str(exc)}, status=400)
 
         saved_name = None
@@ -1093,7 +1060,8 @@ def api_founder_timetable_source(request, *args, **kwargs):
                     (current.version or 0) + 1,
                     int(timezone.localdate().strftime('%Y%m%d')),
                 )
-                current.file = upload
+                reduced_upload = ContentFile(artifact.content, name=upload.name)
+                current.file = reduced_upload
                 storage = current.file.storage
                 current.save()
                 saved_name = current.file.name
@@ -1101,7 +1069,18 @@ def api_founder_timetable_source(request, *args, **kwargs):
                 if old_name and old_name != saved_name:
                     transaction.on_commit(lambda: _delete_old_timetable_source(storage, old_name, request_id))
                 payload = _founder_timetable_source_payload()
-            return _founder_timetable_json(request_id, {'success': True, 'data': payload})
+            return _founder_timetable_json(request_id, {
+                'success': True,
+                'data': payload,
+                'processing': {
+                    'original_bytes': artifact.original_bytes,
+                    'stored_bytes': artifact.reduced_bytes,
+                    'bytes_saved': artifact.bytes_saved,
+                    'reduction_percent': artifact.reduction_percent,
+                    'worksheet_count_before': artifact.worksheet_count_before,
+                    'worksheet_count_after': artifact.worksheet_count_after,
+                },
+            })
         except DatabaseError:
             logger.exception('Founder timetable source database commit failed; request_id=%s', request_id)
             if not saved_name and current and current.file and current.file._committed:
