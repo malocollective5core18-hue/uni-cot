@@ -12,13 +12,22 @@ from django.conf import settings
 from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError, connection
+from django.db.migrations.executor import MigrationExecutor
+from django.db.migrations.recorder import MigrationRecorder
 from django_tenants.utils import schema_context
 from django.contrib.auth.hashers import check_password, make_password
-from django.test import RequestFactory, SimpleTestCase, TestCase, override_settings
+from django.test import RequestFactory, SimpleTestCase, TestCase, TransactionTestCase, override_settings
 from django.template.loader import render_to_string
 from django.urls import reverse
 
 from core import views
+from core.migration_recovery import (
+    MIGRATION as TIMETABLE_MIGRATION,
+    PREVIOUS_MIGRATION as PREVIOUS_TIMETABLE_MIGRATION,
+    _migration_state_models,
+    reconcile_timetable_schema,
+    TimetableSchemaMismatch,
+)
 from core.models import ExternalTable, ExternalTableRecord, FounderTimetableSource, Property, SystemSetting, TenantTimetableState, User, UserGroup, UserGroupMember
 from core.storage import PrivateWorkbookCloudinaryStorage
 from customers.models import CRTenant, TenantDashboardMetric
@@ -78,6 +87,170 @@ class PrivateWorkbookStorageTests(SimpleTestCase):
         with patch('core.storage.MediaCloudinaryStorage.delete', return_value=True) as legacy_delete:
             self.assertTrue(storage.delete('system/timetables/legacy'))
         legacy_delete.assert_called_once_with('system/timetables/legacy')
+
+
+class TimetableMigrationRecoveryTests(TransactionTestCase):
+    """Exercise migration recovery against real PostgreSQL schemas and tables."""
+
+    reset_sequences = False
+
+    def setUp(self):
+        super().setUp()
+        self.schema_name = f"tt_recovery_{uuid.uuid4().hex[:20]}"
+        with schema_context("public"):
+            other_app_migrations = list(
+                MigrationRecorder(connection).Migration.objects.exclude(app="core")
+                .values_list("app", "name")
+            )
+        with connection.cursor() as cursor:
+            cursor.execute(f"CREATE SCHEMA {connection.ops.quote_name(self.schema_name)}")
+        connection.set_schema(self.schema_name, include_public=False)
+        MigrationRecorder(connection).ensure_schema()
+        for app_name, migration_name in other_app_migrations:
+            MigrationRecorder(connection).record_applied(app_name, migration_name)
+        for migration_name in (
+            "0001_initial",
+            "0002_user_custom_fields",
+            "0003_property_claim_and_identity_fields",
+            "0004_performance_indexes",
+            "0005_external_table_record_registration_number",
+            "0006_usergroup_assignment_mode",
+        ):
+            MigrationRecorder(connection).record_applied("core", migration_name)
+        self.models = {
+            model.__name__: model for model in _migration_state_models()
+        }
+
+    def tearDown(self):
+        connection.set_schema_to_public()
+        with connection.cursor() as cursor:
+            cursor.execute(f"DROP SCHEMA IF EXISTS {connection.ops.quote_name(self.schema_name)} CASCADE")
+        super().tearDown()
+
+    def _create_tables(self, *model_names):
+        with connection.schema_editor() as schema_editor:
+            for model_name in model_names:
+                schema_editor.create_model(self.models[model_name])
+
+    def _record_data(self, *, include_state=True):
+        source_model = self.models["FounderTimetableSource"]
+        source_model.objects.create(
+            id=1,
+            file="system/timetables/production-source.xlsx",
+            original_filename="production-source.xlsx",
+            version=9,
+        )
+        if include_state:
+            self.models["TenantTimetableState"].objects.create(
+                id=1,
+                state={"cohort": "BAE (65)", "schedules": [{"id": "lesson-1"}]},
+                source_version=9,
+                revision=12,
+            )
+
+    def test_fresh_schema_is_left_for_normal_migration_and_creates_both_tables(self):
+        self.assertEqual(reconcile_timetable_schema(self.schema_name), "fresh")
+
+        MigrationExecutor(connection).migrate([TIMETABLE_MIGRATION])
+
+        self.assertIn(TIMETABLE_MIGRATION, MigrationRecorder(connection).applied_migrations())
+        self.assertEqual(
+            set(connection.introspection.table_names()),
+            {"django_migrations", "core_foundertimetablesource", "core_tenanttimetablestate"},
+        )
+
+    def test_matching_existing_tables_are_adopted_and_data_and_history_are_preserved(self):
+        self._create_tables("FounderTimetableSource", "TenantTimetableState")
+        self._record_data()
+
+        self.assertEqual(reconcile_timetable_schema(self.schema_name), "adopted")
+        MigrationExecutor(connection).migrate([TIMETABLE_MIGRATION])
+
+        applied = MigrationRecorder(connection).applied_migrations()
+        self.assertIn(PREVIOUS_TIMETABLE_MIGRATION, applied)
+        self.assertIn(TIMETABLE_MIGRATION, applied)
+        source = self.models["FounderTimetableSource"].objects.get(pk=1)
+        state = self.models["TenantTimetableState"].objects.get(pk=1)
+        self.assertEqual(source.file.name, "system/timetables/production-source.xlsx")
+        self.assertEqual(source.version, 9)
+        self.assertEqual(state.state["schedules"][0]["id"], "lesson-1")
+        self.assertEqual(state.revision, 12)
+
+    def test_mismatched_existing_table_fails_without_marking_or_rewriting_data(self):
+        table_name = connection.ops.quote_name("core_foundertimetablesource")
+        with connection.cursor() as cursor:
+            cursor.execute(
+                f"CREATE TABLE {table_name} (id bigint PRIMARY KEY, note text NOT NULL)"
+            )
+            cursor.execute(f"INSERT INTO {table_name} (id, note) VALUES (1, 'preserve-me')")
+
+        with self.assertRaisesRegex(TimetableSchemaMismatch, "does not match core migration 0007"):
+            reconcile_timetable_schema(self.schema_name)
+
+        self.assertNotIn(TIMETABLE_MIGRATION, MigrationRecorder(connection).applied_migrations())
+        with connection.cursor() as cursor:
+            cursor.execute(f"SELECT note FROM {table_name} WHERE id = 1")
+            self.assertEqual(cursor.fetchone()[0], "preserve-me")
+        self.assertNotIn("core_tenanttimetablestate", connection.introspection.table_names())
+
+    def test_existing_table_without_migration_history_fails_closed(self):
+        connection.set_schema(self.schema_name, include_public=False)
+        with connection.cursor() as cursor:
+            cursor.execute(
+                f"DROP TABLE {connection.ops.quote_name('django_migrations')}"
+            )
+            cursor.execute(
+                f"CREATE TABLE {connection.ops.quote_name('core_foundertimetablesource')} "
+                "(id integer PRIMARY KEY)"
+            )
+
+        with self.assertRaisesRegex(TimetableSchemaMismatch, "no django_migrations history"):
+            reconcile_timetable_schema(self.schema_name)
+
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT to_regclass(%s)",
+                [f"{self.schema_name}.core_foundertimetablesource"],
+            )
+            self.assertIsNotNone(cursor.fetchone()[0])
+
+    def test_partial_matching_schema_creates_only_missing_table(self):
+        self._create_tables("FounderTimetableSource")
+        self._record_data(include_state=False)
+
+        self.assertEqual(reconcile_timetable_schema(self.schema_name), "adopted")
+
+        self.assertIn("core_foundertimetablesource", connection.introspection.table_names())
+        self.assertIn("core_tenanttimetablestate", connection.introspection.table_names())
+        self.assertEqual(
+            self.models["FounderTimetableSource"].objects.get(pk=1).file.name,
+            "system/timetables/production-source.xlsx",
+        )
+        self.assertIn(TIMETABLE_MIGRATION, MigrationRecorder(connection).applied_migrations())
+
+    def test_reconciliation_is_scoped_to_the_requested_schema(self):
+        other_schema = f"tt_other_{uuid.uuid4().hex[:16]}"
+        with connection.cursor() as cursor:
+            cursor.execute(f"CREATE SCHEMA {connection.ops.quote_name(other_schema)}")
+        try:
+            connection.set_schema(other_schema, include_public=False)
+            MigrationRecorder(connection).ensure_schema()
+            MigrationRecorder(connection).record_applied(*PREVIOUS_TIMETABLE_MIGRATION)
+
+            self.assertEqual(reconcile_timetable_schema(other_schema), "fresh")
+            self.assertNotIn("core_foundertimetablesource", connection.introspection.table_names())
+
+            connection.set_schema(self.schema_name, include_public=False)
+            self._create_tables("FounderTimetableSource", "TenantTimetableState")
+            self._record_data()
+            self.assertEqual(reconcile_timetable_schema(self.schema_name), "adopted")
+            self.assertIn(TIMETABLE_MIGRATION, MigrationRecorder(connection).applied_migrations())
+            connection.set_schema(other_schema, include_public=False)
+            self.assertNotIn(TIMETABLE_MIGRATION, MigrationRecorder(connection).applied_migrations())
+        finally:
+            connection.set_schema_to_public()
+            with connection.cursor() as cursor:
+                cursor.execute(f"DROP SCHEMA IF EXISTS {connection.ops.quote_name(other_schema)} CASCADE")
 
 
 class CloudinaryStaticTagTests(SimpleTestCase):

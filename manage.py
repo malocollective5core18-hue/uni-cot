@@ -15,7 +15,12 @@ def main():
     if str(django_root) not in sys.path:
         sys.path.insert(1, str(django_root))
     command = sys.argv[1] if len(sys.argv) > 1 else ""
-    ddl_commands = {"migrate_schemas", "process_provisioning_jobs", "provision_tenants"}
+    ddl_commands = {
+        "migrate_schemas",
+        "reconcile_timetable_migrations",
+        "process_provisioning_jobs",
+        "provision_tenants",
+    }
     if command in ddl_commands:
         import logging
         logger = logging.getLogger(__name__)

@@ -13,6 +13,7 @@ services:
     # Apply shared migrations, start the bounded provisioning drain without
     # blocking web startup, then serve requests on the Free web instance.
     startCommand: >
+      python manage.py reconcile_timetable_migrations &&
       python manage.py migrate_schemas --shared &&
       (python manage.py process_provisioning_jobs --once &) &&
       exec gunicorn --bind 0.0.0.0:$PORT --workers 1 --worker-class uvicorn.workers.UvicornWorker --timeout 120 --access-logfile - --error-logfile - mysite.asgi:application
