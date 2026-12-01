@@ -1138,12 +1138,13 @@ def _api_owner_timetable_catalogue(request):
         'source_version': source['version'],
         'source_filename': source['filename'],
         'student_sheet_name': source['student_sheet_name'],
-        'revision': None if not include_state or not configuration_available else (state_row.revision if state_row else 0),
+        'revision': None if not include_state or not configuration_available else (state_row.revision if state_row else 1),
         'configured_course': selected,
         'configuration_available': configuration_available,
         'configuration_error': configuration_error,
         'total_matches': len(matching),
         'total_cohorts': len(cohort_suggestions),
+        'cohort_suggestions_complete': True,
         'cohort_suggestions': cohort_suggestions,
         'courses': [{
             'cohort': item['cohort'],
@@ -1253,7 +1254,7 @@ def api_owner_timetable_configuration(request, tenant_slug=None, tenant_id=None,
                     409, source_version=locked_source,
                 )
             state_row, _created = TenantTimetableState.objects.select_for_update().get_or_create(
-                pk=1, defaults={'revision': 0},
+                pk=1, defaults={'revision': 1},
             )
             if state_row.revision != expected_revision:
                 return _timetable_diagnostic_response(
@@ -1495,7 +1496,7 @@ def api_timetable_state(request, *args, **kwargs):
         response_data = {
             'success': True,
             'data': response_data,
-            'revision': state_row.revision if state_row else 0,
+            'revision': state_row.revision if state_row else 1,
             'source_version': source_data['version'] if source_data else 0,
             'source': response_source,
             'exam_sources': exam_sources,
@@ -1654,7 +1655,7 @@ def api_timetable_state(request, *args, **kwargs):
     with transaction.atomic():
         state_row, _created = TenantTimetableState.objects.select_for_update().get_or_create(
             pk=1,
-            defaults={'revision': 0},
+            defaults={'revision': 1},
         )
         if expected_revision is not None and state_row.revision != expected_revision:
             return JsonResponse({

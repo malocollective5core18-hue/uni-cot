@@ -7,6 +7,7 @@ from django.db import connection
 from django.test import Client, RequestFactory, SimpleTestCase, TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
+from django.utils.html import escapejs
 from django.contrib.auth.hashers import check_password, make_password
 
 from customers.models import CRTenant, TenantProvisioningJob, get_public_tenant_domain
@@ -29,6 +30,37 @@ class OwnerCourseSuggestionDisplayTests(SimpleTestCase):
         self.assertIn('course.modules || []', results_renderer)
         self.assertIn('groupOwnerCourseResults(courses)', template)
         self.assertIn('cohort:selectedCourse.cohort,', template)
+
+    def test_search_filters_the_complete_cached_cohort_dataset_without_fetching_per_query(self):
+        template = (settings.BASE_DIR / "templates" / "owner_dashboard.html").read_text()
+        self.assertIn("completeCourseSuggestions.filter(function(group)", template)
+        self.assertIn("completeCourseSuggestions.slice()", template)
+        self.assertIn("cohort_suggestions_complete === true", template)
+        self.assertIn("Number(payload.total_cohorts) === completeCourseSuggestions.length", template)
+        self.assertIn("group.course_name, group.courseName, group.title, group.name", template)
+        self.assertIn("module.code, module.title, module.name", template)
+        self.assertIn('replace(/\\s+/g, " ").trim().toLocaleLowerCase()', template)
+        input_listener = template.split('courseInput.addEventListener("input", function(){', 1)[1].split('});', 1)[0]
+        self.assertNotIn("fetch(", input_listener)
+        self.assertIn("void loadOwnerCourseCatalogue(query, false)", template)
+
+    def test_search_spinner_is_immediate_stable_accessible_and_respects_reduced_motion(self):
+        template = (settings.BASE_DIR / "templates" / "owner_dashboard.html").read_text()
+        self.assertIn('id="ownerCourseSearchSpinner" aria-hidden="true"', template)
+        self.assertIn('id="ownerCourseStatus" role="status" aria-live="polite"', template)
+        self.assertIn("setCourseSearchBusy(true);", template)
+        self.assertIn("courseStatusMessage(\"Filtering course timetables…\", \"loading\")", template)
+        self.assertIn("requestAnimationFrame(function(){", template)
+        self.assertIn("@media(prefers-reduced-motion:reduce)", template)
+        self.assertIn("visibility:hidden", template)
+        self.assertIn("renderOwnerCourseResults(matches);", template)
+
+    def test_search_retry_remains_available_when_initial_catalogue_load_fails(self):
+        template = (settings.BASE_DIR / "templates" / "owner_dashboard.html").read_text()
+        self.assertIn('id="retryOwnerCourseCatalogue">Refresh course list</button>', template)
+        self.assertIn('retryCatalogueButton.textContent = "Retry course search";', template)
+        self.assertIn('retryCatalogueButton.textContent = "Refresh course list";', template)
+        self.assertIn('retryCatalogueButton.addEventListener("click", function(){ void loadOwnerCourseCatalogue("", true); });', template)
 
 
 @override_settings(
@@ -157,7 +189,7 @@ class CrossDeviceLoginTests(CacheIsolationMixin, TestCase):
         self.assertContains(response, '/api/timetable/catalogue/')
         self.assertContains(
             response,
-            f"/t/timetable-status/501/{tenant.tenant_key}/timetable/",
+            escapejs(f"/t/{tenant.subdomain}/{tenant.id}/{tenant.tenant_key}/timetable/"),
         )
         self.assertNotContains(response, 'href="/t/timetable-status/501/' + tenant.tenant_key + '/system/#timetable"')
         self.assertNotContains(response, "setup=1")
