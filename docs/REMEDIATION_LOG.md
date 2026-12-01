@@ -1,5 +1,13 @@
 # Remediation Log
 
+## Normalize Django migration recorder history before graph comparisons (2026-12-01)
+
+- Finding: The Render startup log for commit `1ff5091` shows recovery exiting with `TypeError: unsupported operand type(s) for -: 'set' and 'dict'`. Django's `MigrationRecorder.applied_migrations()` returns a mapping keyed by migration node, but the new history-aware code performed set subtraction against that mapping.
+- Change: Normalize the recorder result to a set of applied migration nodes before dependency and graph checks; add a database-free regression test for the mapping shape.
+- Files touched: `mysite/core/migration_recovery.py`, `mysite/core/tests.py`, `docs/REMEDIATION_LOG.md`.
+- Before/after evidence: Before, the supplied Render log shows failure before physical schema validation. After, the pure normalization regression test is added; PostgreSQL-backed reconciliation still requires execution against the isolated local database. No production database or live service was accessed or changed during this repair.
+- Remaining risk: This fix is local and uncommitted per the current mission. PostgreSQL recovery and full-suite execution remain pending; do not release until those checks pass.
+
 ## Validate timetable recovery against each schema's recorded migration state (2026-12-01)
 
 - Finding: Reconciliation always projected `core.0007` and rejected `student_sheet_name` even when a schema had recorded `core.0009`, where that field is expected. Startup configuration also launched the bounded provisioning pass in the background, so an infrastructure-level queue failure could not stop Gunicorn from starting. Path-routing bootstrap deleted legacy public tenant registry rows without review.

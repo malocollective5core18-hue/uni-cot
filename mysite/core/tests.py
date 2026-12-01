@@ -29,6 +29,7 @@ from core import views
 from core.migration_recovery import (
     MIGRATION as TIMETABLE_MIGRATION,
     PREVIOUS_MIGRATION as PREVIOUS_TIMETABLE_MIGRATION,
+    _migration_nodes,
     _migration_state_models,
     reconcile_timetable_schema,
     TimetableSchemaMismatch,
@@ -138,6 +139,14 @@ class FounderWorkbookValidationTests(SimpleTestCase):
 
 
 class MigrationRecoveryStateTests(SimpleTestCase):
+    def test_migration_recorder_mapping_is_normalized_to_applied_nodes(self):
+        applied = {
+            ('core', '0007_timetable_state_and_shared_source'): object(),
+            ('core', '0009_foundertimetablesource_student_sheet_name'): object(),
+        }
+
+        self.assertEqual(_migration_nodes(applied), set(applied))
+
     def test_model_state_tracks_recorded_migration_graph_not_hardcoded_0007(self):
         loader = MigrationLoader(None, load=True)
         applied_to_0007 = set(loader.graph.forwards_plan(TIMETABLE_MIGRATION))

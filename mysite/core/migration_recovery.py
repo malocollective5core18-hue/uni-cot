@@ -278,6 +278,11 @@ def _describe_migrations(nodes):
     return ", ".join(f"{app}.{name}" for app, name in sorted(nodes))
 
 
+def _migration_nodes(applied_migrations):
+    """Normalize MigrationRecorder's mapping of applied nodes to a set."""
+    return set(applied_migrations)
+
+
 def reconcile_timetable_schema(schema_name):
     """Validate/adopt existing 0007 tables, creating only missing counterparts.
 
@@ -307,7 +312,7 @@ def reconcile_timetable_schema(schema_name):
                 )
             return "fresh"
 
-        applied = recorder.applied_migrations()
+        applied = _migration_nodes(recorder.applied_migrations())
         loader = MigrationLoader(None, load=True)
         historical_models = _migration_state_models(loader=loader)
         tables_present = {
