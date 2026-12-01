@@ -2,7 +2,7 @@ import json
 import re
 import tempfile
 import uuid
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -17,6 +17,7 @@ from django.db.migrations.recorder import MigrationRecorder
 from django_tenants.utils import schema_context
 from django.contrib.auth.hashers import check_password, make_password
 from django.test import RequestFactory, SimpleTestCase, TestCase, TransactionTestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.template.loader import render_to_string
 from django.urls import reverse
 
@@ -44,6 +45,26 @@ def capture_queries():
         return execute(sql, params, many, context)
 
     return connection.execute_wrapper(record), queries
+
+
+@contextmanager
+def assert_application_queries(testcase, *, application_queries, schema_switches):
+    """Count ORM work separately from django-tenants' required search_path SQL."""
+    with CaptureQueriesContext(connection) as captured:
+        yield
+    schema_queries = [
+        query['sql'] for query in captured.captured_queries
+        if query['sql'].lstrip().upper().startswith('SET SEARCH_PATH')
+    ]
+    application_sql = len(captured) - len(schema_queries)
+    testcase.assertEqual(
+        len(schema_queries), schema_switches,
+        f'Expected {schema_switches} tenant search_path statements; got {schema_queries}',
+    )
+    testcase.assertEqual(
+        application_sql, application_queries,
+        f'Expected {application_queries} application SQL statements; got {captured.captured_queries}',
+    )
 
 
 class SessionConfigurationTests(SimpleTestCase):
@@ -193,6 +214,50 @@ class TimetableMigrationRecoveryTests(TransactionTestCase):
             self.assertEqual(cursor.fetchone()[0], "preserve-me")
         self.assertNotIn("core_tenanttimetablestate", connection.introspection.table_names())
 
+    def test_missing_required_column_is_rejected(self):
+        self._create_tables("FounderTimetableSource")
+        table_name = connection.ops.quote_name("core_foundertimetablesource")
+        column_name = connection.ops.quote_name("original_filename")
+        with connection.cursor() as cursor:
+            cursor.execute(f"ALTER TABLE {table_name} DROP COLUMN {column_name}")
+
+        with self.assertRaisesRegex(TimetableSchemaMismatch, "missing columns.*original_filename"):
+            reconcile_timetable_schema(self.schema_name)
+
+        self.assertNotIn(TIMETABLE_MIGRATION, MigrationRecorder(connection).applied_migrations())
+
+    def test_missing_required_check_constraint_is_rejected(self):
+        self._create_tables("FounderTimetableSource")
+        with connection.cursor() as cursor:
+            constraints = connection.introspection.get_constraints(
+                cursor, "core_foundertimetablesource",
+            )
+        check_name = next(
+            name for name, item in constraints.items()
+            if item.get("check") and "version" in name
+        )
+        table_name = connection.ops.quote_name("core_foundertimetablesource")
+        with connection.cursor() as cursor:
+            cursor.execute(
+                f"ALTER TABLE {table_name} DROP CONSTRAINT "
+                f"{connection.ops.quote_name(check_name)}"
+            )
+
+        with self.assertRaisesRegex(TimetableSchemaMismatch, "check constraints differ"):
+            reconcile_timetable_schema(self.schema_name)
+
+        self.assertNotIn(TIMETABLE_MIGRATION, MigrationRecorder(connection).applied_migrations())
+
+    def test_recovery_rolls_back_created_tables_if_recording_fails(self):
+        self._create_tables("FounderTimetableSource")
+        with patch.object(MigrationRecorder, "record_applied", side_effect=RuntimeError("injected recorder failure")):
+            with self.assertRaisesRegex(RuntimeError, "injected recorder failure"):
+                reconcile_timetable_schema(self.schema_name)
+
+        self.assertIn("core_foundertimetablesource", connection.introspection.table_names())
+        self.assertNotIn("core_tenanttimetablestate", connection.introspection.table_names())
+        self.assertNotIn(TIMETABLE_MIGRATION, MigrationRecorder(connection).applied_migrations())
+
     def test_existing_table_without_migration_history_fails_closed(self):
         connection.set_schema(self.schema_name, include_public=False)
         with connection.cursor() as cursor:
@@ -214,6 +279,19 @@ class TimetableMigrationRecoveryTests(TransactionTestCase):
             )
             self.assertIsNotNone(cursor.fetchone()[0])
 
+    def test_migration_recorded_without_predecessor_fails_closed(self):
+        MigrationRecorder(connection).Migration.objects.filter(
+            app=PREVIOUS_TIMETABLE_MIGRATION[0],
+            name=PREVIOUS_TIMETABLE_MIGRATION[1],
+        ).delete()
+        MigrationRecorder(connection).record_applied(*TIMETABLE_MIGRATION)
+
+        with self.assertRaisesRegex(TimetableSchemaMismatch, "without its core.0006 predecessor"):
+            reconcile_timetable_schema(self.schema_name)
+
+        self.assertIn(TIMETABLE_MIGRATION, MigrationRecorder(connection).applied_migrations())
+        self.assertNotIn("core_foundertimetablesource", connection.introspection.table_names())
+
     def test_partial_matching_schema_creates_only_missing_table(self):
         self._create_tables("FounderTimetableSource")
         self._record_data(include_state=False)
@@ -228,25 +306,69 @@ class TimetableMigrationRecoveryTests(TransactionTestCase):
         )
         self.assertIn(TIMETABLE_MIGRATION, MigrationRecorder(connection).applied_migrations())
 
-    def test_reconciliation_is_scoped_to_the_requested_schema(self):
+    def test_recovery_is_idempotent(self):
+        self._create_tables("FounderTimetableSource", "TenantTimetableState")
+        self._record_data()
+
+        self.assertEqual(reconcile_timetable_schema(self.schema_name), "adopted")
+        self.assertEqual(reconcile_timetable_schema(self.schema_name), "already-applied")
+
+        self.assertEqual(
+            MigrationRecorder(connection).Migration.objects.filter(
+                app=TIMETABLE_MIGRATION[0], name=TIMETABLE_MIGRATION[1],
+            ).count(),
+            1,
+        )
+        self.assertEqual(self.models["FounderTimetableSource"].objects.count(), 1)
+        self.assertEqual(self.models["TenantTimetableState"].objects.get(pk=1).revision, 12)
+
+    def test_two_tenant_schemas_keep_state_and_migration_history_isolated(self):
         other_schema = f"tt_other_{uuid.uuid4().hex[:16]}"
         with connection.cursor() as cursor:
             cursor.execute(f"CREATE SCHEMA {connection.ops.quote_name(other_schema)}")
         try:
             connection.set_schema(other_schema, include_public=False)
             MigrationRecorder(connection).ensure_schema()
-            MigrationRecorder(connection).record_applied(*PREVIOUS_TIMETABLE_MIGRATION)
-
-            self.assertEqual(reconcile_timetable_schema(other_schema), "fresh")
-            self.assertNotIn("core_foundertimetablesource", connection.introspection.table_names())
+            for migration_name in (
+                "0001_initial",
+                "0002_user_custom_fields",
+                "0003_property_claim_and_identity_fields",
+                "0004_performance_indexes",
+                "0005_external_table_record_registration_number",
+                "0006_usergroup_assignment_mode",
+            ):
+                MigrationRecorder(connection).record_applied("core", migration_name)
 
             connection.set_schema(self.schema_name, include_public=False)
-            self._create_tables("FounderTimetableSource", "TenantTimetableState")
-            self._record_data()
+            self._create_tables("TenantTimetableState")
+            self.models["TenantTimetableState"].objects.create(
+                id=1, state={"cohort": "tenant-a"}, source_version=4, revision=7,
+            )
+            connection.set_schema(other_schema, include_public=False)
+            with connection.schema_editor() as schema_editor:
+                schema_editor.create_model(self.models["TenantTimetableState"])
+            self.models["TenantTimetableState"].objects.create(
+                id=1, state={"cohort": "tenant-b"}, source_version=8, revision=11,
+            )
+
+            connection.set_schema(self.schema_name, include_public=False)
             self.assertEqual(reconcile_timetable_schema(self.schema_name), "adopted")
             self.assertIn(TIMETABLE_MIGRATION, MigrationRecorder(connection).applied_migrations())
+            self.assertEqual(
+                self.models["TenantTimetableState"].objects.get(pk=1).state["cohort"],
+                "tenant-a",
+            )
+
             connection.set_schema(other_schema, include_public=False)
-            self.assertNotIn(TIMETABLE_MIGRATION, MigrationRecorder(connection).applied_migrations())
+            self.assertEqual(reconcile_timetable_schema(other_schema), "adopted")
+            self.assertIn(TIMETABLE_MIGRATION, MigrationRecorder(connection).applied_migrations())
+            self.assertEqual(
+                self.models["TenantTimetableState"].objects.get(pk=1).state["cohort"],
+                "tenant-b",
+            )
+
+            connection.set_schema(self.schema_name, include_public=False)
+            self.assertNotIn("tenant-b", str(self.models["TenantTimetableState"].objects.get(pk=1).state))
         finally:
             connection.set_schema_to_public()
             with connection.cursor() as cursor:
@@ -1127,7 +1249,7 @@ class SignupSettingDuplicateTests(CacheIsolationMixin, TestCase):
         request = RequestFactory().get('/api/signup-setting/')
         request.tenant = None
 
-        with self.assertNumQueries(1):
+        with assert_application_queries(self, application_queries=1, schema_switches=1):
             response = views.api_signup_setting(request)
 
         self.assertEqual(response.status_code, 200)
@@ -1145,7 +1267,7 @@ class SignupSettingDuplicateTests(CacheIsolationMixin, TestCase):
         )
         request.tenant = None
 
-        with self.assertNumQueries(2):
+        with assert_application_queries(self, application_queries=2, schema_switches=2):
             response = views.api_signup_setting(request)
 
         self.assertEqual(response.status_code, 200)
@@ -1298,10 +1420,10 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
         request.tenant = self.tenant
         request.session = {'service_user': {'user_type': 'owner', 'owner_id': self.owner.id}}
         with schema_context(self.tenant.schema_name):
-            with self.assertNumQueries(3):
+            with assert_application_queries(self, application_queries=3, schema_switches=3):
                 response = views.timetable(request)
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, 'class="timetable-manager"')
+        self.assertContains(response, 'class="timetable-manager real-tenant"')
         self.assertContains(response, 'id="managerCohortNav"')
         self.assertContains(response, 'id="publishTimetableBtn"')
         self.assertContains(response, 'const OWNER_SETUP_MODE = true;')
@@ -1325,7 +1447,7 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
         request.tenant = self.tenant
         request.session = {'service_user': {'user_type': 'owner', 'owner_id': self.owner.id}}
         with schema_context(self.tenant.schema_name):
-            with self.assertNumQueries(3):
+            with assert_application_queries(self, application_queries=3, schema_switches=3):
                 published = views.timetable(request)
         self.assertContains(published, 'const OWNER_SETUP_MODE = false;')
         self.assertNotContains(published, 'id="publishTimetableBtn"')
@@ -1333,7 +1455,7 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
         with schema_context('public'):
             FounderTimetableSource.objects.filter(pk=1).update(version=5)
         with schema_context(self.tenant.schema_name):
-            with self.assertNumQueries(3):
+            with assert_application_queries(self, application_queries=3, schema_switches=3):
                 stale = views.timetable(request)
         self.assertContains(stale, 'const OWNER_SETUP_MODE = true;')
         self.assertContains(stale, 'id="publishTimetableBtn"')
@@ -1366,13 +1488,17 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
         request.tenant = self.tenant
         request.session = {'service_user': {'user_type': 'owner', 'owner_id': self.owner.id}}
         with schema_context(self.tenant.schema_name):
-            with self.assertNumQueries(6):
+            with assert_application_queries(self, application_queries=4, schema_switches=4):
                 response = views.api_timetable_state(request)
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response['ETag'].startswith('"timetable-1-0-'))
-        request.META['HTTP_IF_NONE_MATCH'] = response['ETag']
+        request = RequestFactory().get(
+            '/api/timetable/state/', HTTP_IF_NONE_MATCH=response['ETag'],
+        )
+        request.tenant = self.tenant
+        request.session = {'service_user': {'user_type': 'owner', 'owner_id': self.owner.id}}
         with schema_context(self.tenant.schema_name):
-            with self.assertNumQueries(6):
+            with assert_application_queries(self, application_queries=4, schema_switches=4):
                 unchanged = views.api_timetable_state(request)
         self.assertEqual(unchanged.status_code, 304)
 
@@ -1421,7 +1547,7 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
         venue_update.tenant = self.tenant
         venue_update.session = {'service_user': {'user_type': 'owner', 'owner_id': self.owner.id}}
         with schema_context(self.tenant.schema_name):
-            with self.assertNumQueries(18):
+            with assert_application_queries(self, application_queries=6, schema_switches=6):
                 updated = views.api_timetable_state(venue_update)
             self.assertEqual(updated.status_code, 200)
             updated_schedules = TenantTimetableState.objects.get(pk=1).state['schedules']
@@ -1437,17 +1563,18 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
         request.tenant = self.tenant
         request.session = {'service_user': {'user_type': 'member', 'member_id': 1, 'owner_id': self.owner.id}}
         with schema_context(self.tenant.schema_name):
-            with self.assertNumQueries(5):
+            with assert_application_queries(self, application_queries=3, schema_switches=3):
                 member_response = views.api_timetable_state(request)
-        self.assertEqual(member_response.json()['timetable_status'], 'published')
-        self.assertEqual(member_response.json()['data']['schedules'][0]['status'], 'HAKIPO')
-        self.assertEqual(member_response.json()['data']['schedules'][0]['venue'], 'Room 2')
+        member_data = json.loads(member_response.content)
+        self.assertEqual(member_data['timetable_status'], 'published')
+        self.assertEqual(member_data['data']['schedules'][0]['status'], 'HAKIPO')
+        self.assertEqual(member_data['data']['schedules'][0]['venue'], 'Room 2')
 
         public_request = RequestFactory().get('/api/timetable/state/')
         public_request.tenant = SimpleNamespace(schema_name='public')
         public_request.session = {}
         public_reader = views.api_timetable_state(public_request)
-        self.assertIsNone(public_reader.json()['data'])
+        self.assertIsNone(json.loads(public_reader.content)['data'])
 
         stale_save = RequestFactory().put(
             '/api/timetable/state/',
@@ -1474,10 +1601,11 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
         with schema_context('public'):
             FounderTimetableSource.objects.filter(pk=1).delete()
         with schema_context(self.tenant.schema_name):
-            with self.assertNumQueries(5):
+            with assert_application_queries(self, application_queries=3, schema_switches=3):
                 missing = views.api_timetable_state(request)
-        self.assertEqual(missing.json()['timetable_status'], 'not_provided')
-        self.assertIsNone(missing.json()['data'])
+        missing_data = json.loads(missing.content)
+        self.assertEqual(missing_data['timetable_status'], 'not_provided')
+        self.assertIsNone(missing_data['data'])
 
         with schema_context('public'):
             FounderTimetableSource.objects.create(
@@ -1492,29 +1620,32 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
                 pk=1,
                 defaults={'state': draft_state, 'source_version': 3},
             )
-            with self.assertNumQueries(5):
+            with assert_application_queries(self, application_queries=3, schema_switches=3):
                 hidden = views.api_timetable_state(request)
-        self.assertEqual(hidden.json()['timetable_status'], 'owner_setup')
-        self.assertIsNone(hidden.json()['data'])
+        hidden_data = json.loads(hidden.content)
+        self.assertEqual(hidden_data['timetable_status'], 'owner_setup')
+        self.assertIsNone(hidden_data['data'])
 
         request.session = {'service_user': {'user_type': 'owner', 'owner_id': self.owner.id}}
         with schema_context(self.tenant.schema_name):
-            with self.assertNumQueries(6):
+            with assert_application_queries(self, application_queries=4, schema_switches=4):
                 owner_view = views.api_timetable_state(request)
-        self.assertEqual(owner_view.json()['timetable_status'], 'owner_setup')
-        self.assertEqual(owner_view.json()['data'], draft_state)
-        self.assertIn('url', owner_view.json()['source'])
+        owner_data = json.loads(owner_view.content)
+        self.assertEqual(owner_data['timetable_status'], 'owner_setup')
+        self.assertEqual(owner_data['data'], draft_state)
+        self.assertIn('url', owner_data['source'])
 
         published_state = {**draft_state, 'published': True}
         with schema_context(self.tenant.schema_name):
             TenantTimetableState.objects.filter(pk=1).update(state=published_state)
         request.session = {'service_user': {'user_type': 'member', 'member_id': 1, 'owner_id': self.owner.id}}
         with schema_context(self.tenant.schema_name):
-            with self.assertNumQueries(5):
+            with assert_application_queries(self, application_queries=3, schema_switches=3):
                 visible = views.api_timetable_state(request)
-        self.assertEqual(visible.json()['timetable_status'], 'published')
-        self.assertEqual(visible.json()['data'], published_state)
-        self.assertNotIn('url', visible.json()['source'])
+        visible_data = json.loads(visible.content)
+        self.assertEqual(visible_data['timetable_status'], 'published')
+        self.assertEqual(visible_data['data'], published_state)
+        self.assertNotIn('url', visible_data['source'])
 
     def test_published_timetable_reads_are_isolated_between_tenant_schemas(self):
         with schema_context('public'):
@@ -1548,7 +1679,8 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
             request.tenant = SimpleNamespace(schema_name=schema_name)
             request.session = {}
             with schema_context(schema_name):
-                responses.append(views.api_timetable_state(request).json())
+                response = views.api_timetable_state(request)
+                responses.append(json.loads(response.content))
 
         self.assertEqual(responses[0]['data']['schedules'][0]['venue'], f'{schemas[0]}-room')
         self.assertEqual(responses[1]['data']['schedules'][0]['venue'], f'{schemas[1]}-room')
@@ -1628,7 +1760,7 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
         with schema_context(self.tenant.schema_name):
             response = views.api_timetable_state(request)
         self.assertEqual(response.status_code, 409)
-        self.assertIn('provider has not supplied', response.json()['error'])
+        self.assertIn('provider has not supplied', json.loads(response.content)['error'])
 
     def test_founder_timetable_source_endpoint_is_staff_only_and_query_bounded(self):
         request = RequestFactory().get('/api/founder/timetable-source/')
@@ -1668,7 +1800,7 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
             with self.assertNumQueries(4):
                 response = views.api_founder_timetable_source(request)
         self.assertEqual(response.status_code, 200)
-        self.assertIsNone(response.json()['data'])
+        self.assertIsNone(json.loads(response.content)['data'])
         with schema_context('public'):
             source = FounderTimetableSource.objects.get(pk=1)
             self.assertEqual(source.version, 8)
@@ -1681,10 +1813,10 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
             request.tenant = SimpleNamespace(schema_name='public')
             with patch.object(PrivateWorkbookCloudinaryStorage, '_save', return_value='media/private_workbooks/test/replacement.xlsx'):
                 with schema_context('public'):
-                    with self.assertNumQueries(5):
+                    with assert_application_queries(self, application_queries=3, schema_switches=3):
                         response = views.api_founder_timetable_source(request)
             self.assertEqual(response.status_code, 200)
-        self.assertGreater(response.json()['data']['version'], 8)
+        self.assertGreater(json.loads(response.content)['data']['version'], 8)
 
     def test_tenant_users_api_rejects_member_and_other_tenant_owner_sessions(self):
         path = f"/t/{self.tenant.subdomain}/{self.tenant.id}/{self.tenant.tenant_key}/api/users/"

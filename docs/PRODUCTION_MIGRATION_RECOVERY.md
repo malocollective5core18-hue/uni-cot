@@ -17,7 +17,8 @@ tables match, it creates any missing counterpart using the historical model and
 records `core.0007` in that schema's `django_migrations` table in the same database
 transaction. It does not update timetable rows or file references. A schema with no
 existing timetable tables is left for the ordinary migration. An incompatible table,
-or timetable table without migration history, stops startup with a diagnostic.
+timetable table without migration history, or `core.0007` record without its
+`core.0006` predecessor stops startup with a diagnostic.
 
 This is a validated reconciliation because migration 0007 has only two
 `CreateModel` operations. It avoids modifying an already released migration and

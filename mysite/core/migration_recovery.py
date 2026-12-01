@@ -194,6 +194,12 @@ def reconcile_timetable_schema(schema_name):
         migration_applied = MIGRATION in applied
         previous_migration_applied = PREVIOUS_MIGRATION in applied
 
+        if migration_applied and not previous_migration_applied:
+            raise TimetableSchemaMismatch(
+                f"Schema {schema_name!r} records core.0007 without its "
+                "core.0006 predecessor; refusing to infer migration state."
+            )
+
         if not migration_applied and not previous_migration_applied:
             if any(tables_present.values()):
                 raise TimetableSchemaMismatch(

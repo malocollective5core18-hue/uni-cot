@@ -14,9 +14,9 @@ from django.test import RequestFactory, SimpleTestCase
 from django.urls import resolve
 from openpyxl import Workbook
 
-from . import views
-from .models import FounderExamTimetableSource
-from .services import (
+from exams import views
+from exams.models import FounderExamTimetableSource
+from exams.services import (
     ExamCohortAmbiguous,
     ExamCohortNotFound,
     ExamGrid,

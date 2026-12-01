@@ -6,6 +6,12 @@ from urllib.parse import urlsplit
 import dj_database_url
 from django.core.exceptions import ImproperlyConfigured
 
+# Test settings must not inherit production session or Redis requirements from
+# the developer's .env file. Tests that specifically exercise DB sessions opt
+# into them with override_settings.
+os.environ["DJANGO_DEBUG"] = "true"
+os.environ["DJANGO_SESSION_ENGINE"] = "django.contrib.sessions.backends.cache"
+
 from .settings import *  # noqa: F401,F403
 
 
@@ -54,6 +60,9 @@ if _test_target == _runtime_target:
 _test_database.setdefault("OPTIONS", {}).setdefault("options", "-c client_encoding=UTF8")
 
 DATABASES = {"default": _test_database}
+DEBUG = True
+SESSION_ENGINE = "django.contrib.sessions.backends.cache"
+SESSION_CACHE_ALIAS = "default"
 
 CACHES = {
     "default": {

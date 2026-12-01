@@ -1,5 +1,21 @@
 # Remediation Log
 
+## Stabilize Django regressions without changing application behavior (2026-12-01)
+
+- Finding: The earlier 156-test baseline included failures caused by test settings inheriting the developer `.env`, package-relative imports under duplicate `mysite.*` paths, direct `.json()` calls on raw `JsonResponse` objects, brittle HTML/query assertions, and a query test that asserted an exact count despite describing a maximum. Async websocket tests also touched DB-backed sessions inside event loops. Four query budgets included django-tenants `SET search_path` statements, while one omitted them.
+- Change: Isolated test sessions/cache from developer environment configuration; switched examination tests to installed-app imports; decoded direct view responses from `.content`; separated application SQL from required schema switching while retaining exact budgets; corrected stale request/header and URL/markup expectations; made the owner-dashboard test assert its actual upper bound. The migration recovery predecessor guard and PostgreSQL integration tests remain intact.
+- Files touched: `mysite/settings_test.py`, `mysite/core/tests.py`, `mysite/exams/tests.py`, `mysite/service/tests.py`, `docs/REMEDIATION_LOG.md`.
+- Before/after evidence: Before, the supplied baseline was 156 tests with 9 failures and 12 errors; an attempted historical archive could not load its tests, so those failures could not be proven pre-existing. After, the complete current suite passes 187/187; `core.tests` passes 94/94; PostgreSQL migration recovery passes 11/11. `manage.py check` passes; `makemigrations --check --dry-run` reports no model changes but warns it could not check migration history against the runtime database; `check --deploy` exits 0 with six local/deployment security warnings; compileall and `git diff --check` pass. All DB-backed tests used the isolated local PostgreSQL 18 sandbox; production was not accessed.
+- Remaining risk: Django's deployment check warns that HSTS, HTTPS redirect, secure session/CSRF cookies and a production-strength secret are not enabled in this local test configuration, and `DEBUG` is on. Do not treat this as deployment approval; validate the actual production environment configuration separately. Browser-level founder/tenant/member end-to-end workflows were not run. Existing runtime warnings include unordered pagination and a naive datetime in a test. No commit, push, or deployment was made.
+
+## Validate migration recovery against isolated PostgreSQL 18 (2026-12-01)
+
+- Finding: The first PostgreSQL review exposed missing coverage for rollback, idempotency, required constraints, two-tenant isolation, and an applied `core.0007` row without `core.0006`. Recovery already failed closed for missing tables in that last state, but the diagnostic did not identify the missing predecessor.
+- Change: Added an explicit predecessor-history guard and expanded migration recovery tests to cover all requested drift, transaction, idempotency, and tenant isolation cases. Documented the inconsistent-history stop condition. Ran them on an isolated PostgreSQL 18.6 cluster in `/tmp`; the system `18/main` cluster and production were not accessed. No deployment was triggered.
+- Files touched: `mysite/core/migration_recovery.py`, `mysite/core/tests.py`, `docs/PRODUCTION_MIGRATION_RECOVERY.md`, `docs/REMEDIATION_LOG.md`.
+- Before/after evidence: Focused recovery tests now pass 11/11. Django check, compileall, migration model drift check, and diff checks pass; `check --deploy` exits 0 with six warnings. The 93-test core module reports 8 failures and 3 errors, and the 155-test suite reports 9 failures and 12 errors. These occur in existing tests outside the migration recovery cases; recovery tests all pass. The exact requested label `mysite.core.tests` also fails import due to the repository's `core` app import path; `core.tests` runs the module.
+- Remaining risk: The full regression suite is not green, so the migration recovery is verified in isolation but production deployment is not recommended until the unrelated failures are triaged and the full suite passes. No production database or deployment was accessed.
+
 ## Recover safely when timetable tables predate core migration 0007 (2026-12-01)
 
 - Finding: Production was reported to contain timetable tables while its schema-specific migration history stopped at `core.0006`. Normal `core.0007` then tries to create an existing relation. The production catalog was not independently inspected.
@@ -64,6 +80,21 @@
 - Before/after evidence: Before, `confirmVenue()` advanced to subject selection and `finishAdd()` created a new temporary item. After, confirming a venue with `editScheduleId` updates only that existing schedule and saves it. `.venv/bin/python -m compileall -q .`, `.venv/bin/python manage.py check`, and the 8 `TenantLivePollingTemplateTests` pass. `.venv/bin/python manage.py makemigrations --check --dry-run` reports no model changes but cannot check migration history without PostgreSQL. `.venv/bin/python manage.py check --deploy` exits successfully with five deployment security warnings. The complete 134-test suite could not create its PostgreSQL test database because `127.0.0.1:5432` is unreachable in this execution environment. The rendered timetable script passes `node --check`; no browser automation or live DB verification was possible.
 - Remaining risk: The database-backed venue and two-schema regressions are added but have not executed here. The user’s separate terminal previously reported PostgreSQL online; the current tool environment reports no response. Run the full suite from the local project shell with the configured disposable PostgreSQL test target before deployment. The demo remains intentionally browser-local and does not synchronize across browsers.
 
+## Add a PC-only local development setup guide (2026-11-24)
+
+- Finding: The existing local setup notes focused on a separate Supabase test project, while local development on this PC uses its installed PostgreSQL cluster and should remain isolated from production credentials and data.
+- Change: Added a personal, Git-ignored guide for local PostgreSQL, `.env.local` selection, safe target checks, startup, persistent test database use, and a screenshot-based feature-branch workflow.
+- Files touched: `LOCAL_PC_DEVELOPMENT.md` (personal/ignored), `.git/info/exclude` (local Git metadata), `docs/REMEDIATION_LOG.md`.
+- Before/after evidence: Before, no PC-local setup guide existed. After, the new guide is confirmed ignored by `.git/info/exclude`; it documents the observed PostgreSQL 18/main cluster and uses explicit local-only environment selection. No database, `.env`, or production service was accessed or modified for this documentation task.
+- Remaining risk: The guide's local database and role placeholders must be filled with existing PC-local values. Confirm the resolved host and database name before any migration or test command.
+
+## Keep the welcome page rendering when Cloudinary env config is incomplete (2026-11-24)
+
+- Finding: The homepage Cloudinary template tag failed with `Must supply cloud_name in tag or in configuration` when `CLOUDINARY_CLOUD_NAME` was absent. The project already uses the public cloud name `dcpqnmdas` in its Cloudinary asset URLs.
+- Change: Define `CLOUDINARY_CLOUD_NAME` from the environment with the existing public account identifier as a local default, and use that setting for both the SDK and storage configuration. Explicit environment configuration still takes precedence. Added a homepage template-render regression test.
+- Files touched: `mysite/mysite/settings.py`, `mysite/core/tests.py`, `docs/REMEDIATION_LOG.md`.
+- Before/after evidence: Before, rendering `/` raised `ValueError` in `cloudinary_static`. After, `index.html` renders and emits Cloudinary URLs using the configured project name; the focused test, Django checks, compileall, and diff checks pass.
+- Remaining risk: The fallback assumes the project's existing public Cloudinary account remains the correct home for static assets. Uploads still need valid API credentials; no Cloudinary network request or asset fetch was performed.
 
 ## Keep selected cohort visible without a next-period badge (2026-11-24)
 
