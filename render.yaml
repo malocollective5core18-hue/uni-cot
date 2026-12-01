@@ -5,16 +5,22 @@ services:
     region: oregon
     plan: free
     
-    # Build dependencies and static assets. Render Free has no pre-deploy command.
+    # Build dependencies and static assets only. Database changes belong to the
+    # start command so recovery always runs against the deployed database before
+    # Django migrations are attempted. Render Free has no pre-deploy command.
     buildCommand: >
       pip install -r requirements.txt &&
       python manage.py collectstatic --noinput --clear
 
-    # Apply shared migrations, start the bounded provisioning drain without
-    # blocking web startup, then serve requests on the Free web instance.
+    # Run database initialization after the build. Recovery must precede every
+    # migration; shared migrations create the public registry needed by bootstrap;
+    # bootstrap repairs public setup and drains queued provisioning; the tenant
+    # migration pass updates all registered tenant schemas before serving traffic.
     startCommand: >
       python manage.py reconcile_timetable_migrations &&
-      python manage.py migrate_schemas --shared &&
+      python manage.py migrate_schemas --shared --noinput &&
+      python manage.py bootstrap_render &&
+      python manage.py migrate_schemas --tenant --noinput &&
       (python manage.py process_provisioning_jobs --once &) &&
       exec gunicorn --bind 0.0.0.0:$PORT --workers 1 --worker-class uvicorn.workers.UvicornWorker --timeout 120 --access-logfile - --error-logfile - mysite.asgi:application
     

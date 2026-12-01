@@ -7,9 +7,10 @@ tries to create relations that already exist. This repository review did not con
 to production, so the reported catalog state and the origin of those tables are not
 independently verified.
 
-The Render startup command now runs `reconcile_timetable_migrations` before
-`migrate_schemas --shared`. The command checks `public` and registered tenant
-schemas. For a schema whose recorded history includes `core.0006`, it compares
+The repository's `render.yaml` start command runs
+`reconcile_timetable_migrations` before any call to `migrate_schemas`. The
+command checks `public` and registered tenant schemas. For a schema whose
+recorded history includes `core.0006`, it compares
 existing timetable table columns, PostgreSQL types, nullability, lengths, defaults,
 primary keys, check constraints, and unexpected indexes/unique/foreign-key
 constraints against the historical model state at `core.0007`. If all existing
@@ -29,17 +30,33 @@ production migrations outside the normal release process without explicit review
 
 ## Deployment sequence
 
-1. Review and merge the code change through the normal branch workflow. No production
-   database command or deployment was run as part of this repair.
-2. Let the application start command run `reconcile_timetable_migrations` first.
-   Confirm each public/tenant schema reports `fresh`, `adopted`, or
-   `already-applied` before `migrate_schemas --shared` proceeds.
-3. If reconciliation stops on a mismatch, retain the diagnostic and have an
+1. Confirm the actual Render `uni-cot-web` Build Command only installs
+   dependencies and collects static assets. The start command must match the
+   sequence below; a dashboard-managed service may not automatically consume
+   `render.yaml` changes.
+2. Review and approve the Blueprint sync or Dashboard command update, then
+   explicitly approve the deployment. No production database command or
+   deployment is run by this runbook.
+3. Let startup run reconciliation before `migrate_schemas --shared`. Confirm
+   each public/registered tenant schema reports `fresh`, `adopted`, or
+   `already-applied` before shared migration continues.
+4. If reconciliation stops on a mismatch, retain the diagnostic and have an
    operator inspect that schema's exact columns and constraints. Resolve the drift
    with an approved, schema-specific plan; do not bypass the check.
-4. After the shared migration succeeds and the service is healthy, verify the
-   affected public/tenant timetable read and write paths through the normal release
-   verification process.
+5. Bootstrap the public tenant state, run tenant-schema migrations, and start
+   Gunicorn only after those synchronous steps succeed. Verify public and tenant
+   timetable read/write paths and the service health endpoints after release.
+
+The repository start sequence is:
+
+```bash
+python manage.py reconcile_timetable_migrations &&
+python manage.py migrate_schemas --shared --noinput &&
+python manage.py bootstrap_render &&
+python manage.py migrate_schemas --tenant --noinput &&
+(python manage.py process_provisioning_jobs --once &) &&
+exec gunicorn --bind 0.0.0.0:$PORT --workers 1 --worker-class uvicorn.workers.UvicornWorker --timeout 120 --access-logfile - --error-logfile - mysite.asgi:application
+```
 
 For manual migration runs against an environment that may contain pre-existing
 timetable tables, run `python manage.py reconcile_timetable_migrations` before

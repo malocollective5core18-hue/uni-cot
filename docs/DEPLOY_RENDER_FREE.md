@@ -58,32 +58,66 @@ This is a Free-tier fallback, not a high-throughput worker architecture. Provisi
 - Monitor Postgres expiry, database connectivity, and queue backlog after each deploy.
 - Back up tenant data and schema changes outside the free-tier plan if the service is used for real customer workloads.
 
-## Example process commands
+## Render process commands
 
-Web service:
-
-```bash
-gunicorn mysite.wsgi:application --bind 0.0.0.0:$PORT --workers 1
-```
-
-Keep this WSGI command as the deployed command until the Phase 1 ASGI socket benchmark is recorded as acceptable. The planned ASGI command is documented in `docs/REALTIME_DESIGN.md` and must not be deployed yet.
-
-Bootstrap/manual deployment step:
+The repository Blueprint keeps dependency installation and static collection in
+the build phase. Because this service has no Render pre-deploy phase, database
+initialization runs serially in `startCommand` before Gunicorn:
 
 ```bash
-python manage.py bootstrap_render
+python manage.py reconcile_timetable_migrations &&
+python manage.py migrate_schemas --shared --noinput &&
+python manage.py bootstrap_render &&
+python manage.py migrate_schemas --tenant --noinput &&
+(python manage.py process_provisioning_jobs --once &) &&
+exec gunicorn --bind 0.0.0.0:$PORT --workers 1 --worker-class uvicorn.workers.UvicornWorker --timeout 120 --access-logfile - --error-logfile - mysite.asgi:application
 ```
 
-This is the operational contract: health checks must pass, the in-process provisioner must drain queued jobs, and the tenant registry should reach a ready state before owners are expected to sign in.
+The order matters: reconciliation inspects the public schema and currently
+registered tenant schemas before the shared migration can apply `core.0007`;
+shared migrations then create/update the public tenant registry; bootstrap
+performs the existing public setup and due-tenant provisioning; the explicit
+tenant migration pass updates registered tenant schemas; only then does Gunicorn
+start. `&&` stops startup on any failed synchronous step. The final bounded
+provisioning pass remains background work, as before.
 
 
 ## Startup recovery and Supabase pooler
 
-`render.yaml` has no `preDeployCommand`: Render supports pre-deploy commands on
-paid services, not Free web services. Each start applies shared migrations and
-launches `process_provisioning_jobs --once` in the background before Gunicorn.
-The request path provides an additional throttled recovery trigger for due
-queued/retryable jobs.
+`render.yaml` has no `preDeployCommand`: its configured Free service runs
+recovery, shared migrations, bootstrap, and tenant migrations in its start
+command. This ensures database work runs after the build, against the deployed
+database. It then launches `process_provisioning_jobs --once` in the background
+before Gunicorn. The request path provides an additional throttled recovery
+trigger for due queued/retryable jobs. The actual Render service may still have
+different commands until its Blueprint is synced or its dashboard settings are
+updated and verified.
+
+Render service settings can diverge from this file when the existing service is
+dashboard-managed or when a dashboard edit overrides the Blueprint. After this
+commit is approved for deployment:
+
+1. In Render, open the existing `uni-cot-web` service and check whether it is
+   Blueprint-managed (the Dashboard marks linked resources and shows the
+   associated Blueprint).
+2. If it is Blueprint-managed, open that Blueprint's Settings and verify its
+   repository, `admin-controller-fix` branch, and root `render.yaml` path. Run a
+   Manual Sync (or review the pending Auto Sync) and inspect the proposed change
+   for the existing `uni-cot-web` resource. Confirm the resulting build and start
+   commands match the sequence above; do not create a second service or Blueprint.
+3. If it is not Blueprint-managed, open `uni-cot-web` → Settings and set the
+   Build Command to `pip install -r requirements.txt && python manage.py
+   collectstatic --noinput --clear`. Set its Start Command to the complete
+   `&&`-chained sequence above. Save only after reviewing the exact values.
+4. Verify the service's configured commands in Settings before triggering a
+   deploy. A Git push alone does not prove a dashboard-managed service adopted
+   `render.yaml`.
+
+The repository does not have Render API credentials or a Render service
+configuration connection, so it cannot determine whether this specific service
+is Blueprint-managed or synchronize its Dashboard settings directly. Render's
+Blueprint documentation describes existing-resource association and sync
+behavior: [Render Blueprints](https://render.com/docs/infrastructure-as-code).
 
 Use a Supabase session-pooler URL on port 5432, or a direct Postgres URL, for
 `DATABASE_URL`. Do not use the transaction pooler on port 6543 for tenant web
