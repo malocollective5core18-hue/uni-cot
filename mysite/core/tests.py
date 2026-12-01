@@ -12,6 +12,7 @@ from django.contrib.auth import get_user_model
 from django.conf import settings
 from django.core.cache import cache
 from django.core.management import call_command
+from django.contrib.staticfiles import finders
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError, connection, transaction
 from django.db.migrations.executor import MigrationExecutor
@@ -647,6 +648,13 @@ class CompanyShowcaseTemplateTests(TestCase):
 
 
 class TenantLivePollingTemplateTests(SimpleTestCase):
+    def test_browser_local_demo_script_is_discoverable_by_collectstatic(self):
+        found = finders.find('js/public-timetable-demo.js')
+        self.assertEqual(
+            found,
+            str(settings.BASE_DIR / 'mysite' / 'static' / 'js' / 'public-timetable-demo.js'),
+        )
+
     def test_venue_picker_can_search_filter_and_prioritize_current_cohort(self):
         source = (settings.BASE_DIR / 'templates' / 'timetable.html').read_text()
         self.assertIn('id="vfVenueSearchToggle"', source)

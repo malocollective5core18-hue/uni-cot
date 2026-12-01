@@ -416,6 +416,10 @@ STATIC_ROOT = BASE_DIR / 'staticfiles'
 
 STATICFILES_DIRS = [
     BASE_DIR / 'static',
+    # The browser-local timetable demo helper is maintained with the project
+    # package rather than a Django app's static directory; register it so
+    # collectstatic can build its manifest entry in production.
+    BASE_DIR / 'mysite' / 'static',
 ]
 
 STATICFILES_FINDERS = [
