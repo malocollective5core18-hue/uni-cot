@@ -1,5 +1,13 @@
 # Remediation Log
 
+## Make course suggestions lead with the timetable cohort name (2026-12-02)
+
+- Finding: Owner course search suggestions led with the matched subject module code and name, while the timetable cohort/program name (for example, CICT or BCIT) appeared as secondary metadata. Searching by a module therefore made the result look like a subject selection instead of the course timetable it belongs to.
+- Change: Suggestion rows now lead with the timetable cohort name. The matched module code, module name, entry count, and availability remain visible below so users can identify why that cohort matched their search. Search and save payloads are unchanged.
+- Files touched: `templates/owner_dashboard.html`, `mysite/service/tests.py`, `docs/REMEDIATION_LOG.md`.
+- Before/after evidence: A focused template regression assertion verifies cohort is the primary label and matched module code/name remain secondary. The focused suggestion/catalogue/tenant-routing group passes (25 tests). `compileall mysite`, `manage.py check`, `check --deploy`, migration dry run (no model changes), and `git diff --check` pass; `check --deploy` reports 5 existing security warnings. The full suite was not run.
+- Remaining risk: Similar cohorts may each appear as separate suggestions when a module is shared across programs; each result remains an individual course/cohort match and preserves current selection/save behavior.
+
 ## Fix tenant-prefixed catalogue view arguments (2026-12-01)
 
 - Finding: The active root URL configuration includes `core.urls` beneath `/t/<tenant_slug>/<tenant_id>/<tenant_key>/`. Django passes those named route arguments to the catalogue view, whose request-only signature raised `TypeError` before catalogue processing.

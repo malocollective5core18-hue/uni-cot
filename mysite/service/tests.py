@@ -2,8 +2,9 @@ from unittest.mock import patch
 from types import SimpleNamespace
 
 from django.contrib.auth import get_user_model
+from django.conf import settings
 from django.db import connection
-from django.test import Client, RequestFactory, TestCase, override_settings
+from django.test import Client, RequestFactory, SimpleTestCase, TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.contrib.auth.hashers import check_password, make_password
@@ -14,6 +15,19 @@ from service.models import OwnerUser, Member, Comment
 from service.views import _find_member_login_record
 from service import views as service_views
 from mysite.tests.helpers import CacheIsolationMixin
+
+
+class OwnerCourseSuggestionDisplayTests(SimpleTestCase):
+    def test_suggestions_lead_with_timetable_cohort_and_keep_matched_module_details(self):
+        template = (settings.BASE_DIR / "templates" / "owner_dashboard.html").read_text()
+        results_renderer = template[
+            template.index("function renderOwnerCourseResults(courses){"):
+            template.index("function renderSelectedCourse(){")
+        ]
+
+        self.assertIn('button.innerHTML = "<strong>" + escapeHtml(course.cohort) + "</strong><small>"', results_renderer)
+        self.assertIn('escapeHtml(course.code) + " — " + escapeHtml(course.title)', results_renderer)
+        self.assertNotIn('"<strong>" + escapeHtml(course.code)', results_renderer)
 
 
 @override_settings(

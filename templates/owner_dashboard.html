@@ -1193,7 +1193,7 @@ function renderOwnerCourseResults(courses){
     button.dataset.courseIndex = String(index);
     var availability = (course.availability || []).map(function(item){ return item.day + " " + item.time + " · " + (item.venue || "Venue not set"); });
     if (course.availability_count > availability.length) availability.push("and " + (course.availability_count - availability.length) + " more schedule entries");
-    button.innerHTML = "<strong>" + escapeHtml(course.code) + " — " + escapeHtml(course.title) + "</strong><small>" + escapeHtml(course.cohort) + " · " + (course.availability_count || 0) + " timetable entries</small><small>" + escapeHtml(availability.join("; ")) + "</small>";
+    button.innerHTML = "<strong>" + escapeHtml(course.cohort) + "</strong><small>" + escapeHtml(course.code) + " — " + escapeHtml(course.title) + " · " + (course.availability_count || 0) + " timetable entries</small><small>" + escapeHtml(availability.join("; ")) + "</small>";
     courseResults.appendChild(button);
   });
   courseCatalogueData = courses;
