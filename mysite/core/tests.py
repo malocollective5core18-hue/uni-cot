@@ -2188,7 +2188,7 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
 
         request = RequestFactory().put(
             '/api/timetable/state/',
-            data=json.dumps({'expected_revision': 0, 'state': {'schedules': [{
+            data=json.dumps({'expected_revision': 0, 'state': {'cohort': 'BAE (54)', 'schedules': [{
                 'id': 'lesson-monday-0800', 'status': 'HAKIPO', 'cohort': 'BAE (54)', 'code': 'AEU 08101',
                 'title': 'Architecture', 'lecturer': 'Dr Example', 'venue': 'Room 1',
                 'day': 'Monday', 'startSlot': 0, 'duration': 1, 'temp': False,
@@ -2219,7 +2219,7 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
 
         venue_update = RequestFactory().put(
             '/api/timetable/state/',
-            data=json.dumps({'expected_revision': 1, 'state': {'schedules': [{
+            data=json.dumps({'expected_revision': 1, 'state': {'cohort': 'BAE (54)', 'schedules': [{
                 'id': 'lesson-monday-0800', 'status': 'HAKIPO', 'cohort': 'BAE (54)', 'code': 'AEU 08101',
                 'title': 'Architecture', 'lecturer': 'Dr Example', 'venue': 'Room 2',
                 'day': 'Monday', 'startSlot': 0, 'duration': 1, 'temp': False,
@@ -2247,12 +2247,20 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
         request.tenant = self.tenant
         request.session = {'service_user': {'user_type': 'member', 'member_id': 1, 'owner_id': self.owner.id}}
         with schema_context(self.tenant.schema_name):
+            tenant_state = TenantTimetableState.objects.get(pk=1)
+            tenant_state.state['schedules'].append({
+                'id': 'other-cohort', 'cohort': 'BCIT (20)', 'day': 'Tuesday',
+                'startSlot': 2, 'duration': 1, 'code': 'BCIT 101', 'venue': 'Room X',
+            })
+            tenant_state.save(update_fields=['state'])
             with assert_application_queries(self, application_queries=3, schema_switches=3):
                 member_response = views.api_timetable_state(request)
         member_data = json.loads(member_response.content)
         self.assertEqual(member_data['timetable_status'], 'published')
         self.assertEqual(member_data['data']['schedules'][0]['status'], 'HAKIPO')
         self.assertEqual(member_data['data']['schedules'][0]['venue'], 'Room 2')
+        self.assertEqual({item['cohort'] for item in member_data['data']['schedules']}, {'BAE (54)'})
+        self.assertEqual(member_data['data']['venues'], ['Room 2'])
 
         public_request = RequestFactory().get('/api/timetable/state/')
         public_request.tenant = SimpleNamespace(schema_name='public')
@@ -2328,7 +2336,7 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
                 visible = views.api_timetable_state(request)
         visible_data = json.loads(visible.content)
         self.assertEqual(visible_data['timetable_status'], 'published')
-        self.assertEqual(visible_data['data'], published_state)
+        self.assertEqual(visible_data['data'], {**published_state, 'schedules': [], 'venues': []})
         self.assertNotIn('url', visible_data['source'])
 
     def test_published_timetable_reads_are_isolated_between_tenant_schemas(self):

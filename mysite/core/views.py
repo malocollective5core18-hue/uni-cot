@@ -813,6 +813,21 @@ def api_timetable_state(request, *args, **kwargs):
                 response_data = state_data if owner_access else None
             else:
                 timetable_status = 'published'
+                if not owner_access and state_data:
+                    selected_cohort = str(state_data.get('cohort') or '').strip()
+                    reader_state = dict(state_data)
+                    reader_state['schedules'] = [
+                        schedule for schedule in state_data.get('schedules', [])
+                        if isinstance(schedule, dict)
+                        and selected_cohort
+                        and str(schedule.get('cohort') or '').strip() == selected_cohort
+                    ] if isinstance(state_data.get('schedules'), list) else []
+                    reader_state['venues'] = sorted({
+                        str(schedule.get('venue')).strip()
+                        for schedule in reader_state['schedules']
+                        if schedule.get('venue')
+                    })
+                    response_data = reader_state
         response_data = {
             'success': True,
             'data': response_data,

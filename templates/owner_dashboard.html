@@ -534,6 +534,19 @@ body {
   .metrics { grid-template-columns:1fr; }
   .health-strip { grid-template-columns:repeat(3,1fr); }
 }
+.owner-timetable-dialog { width:min(1180px,96vw); height:min(900px,92dvh); max-width:none; max-height:none; padding:0; border:1px solid var(--rim2); border-radius:16px; color:var(--text); background:var(--deep); overflow:hidden; }
+.owner-timetable-dialog::backdrop { background:rgba(2,6,18,.78); backdrop-filter:blur(5px); }
+.owner-timetable-dialog[open] { display:flex; flex-direction:column; }
+.owner-timetable-dialog-header { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 16px; border-bottom:1px solid var(--rim1); flex:none; }
+.owner-timetable-dialog-header h2 { font:600 1rem var(--fd); }
+.owner-timetable-loading { margin-left:auto; color:var(--mute); font-size:.8rem; }
+.owner-timetable-frame { border:0; width:100%; flex:1; min-height:0; background:#07101d; }
+body.owner-timetable-open { overflow:hidden; }
+@media(max-width:720px) {
+  .owner-timetable-dialog { width:100vw; height:100dvh; max-height:100dvh; border:0; border-radius:0; }
+  .owner-timetable-dialog-header { padding:calc(10px + env(safe-area-inset-top, 0px)) 12px 10px; }
+  .owner-timetable-dialog-header button { min-height:44px; min-width:64px; }
+}
 </style>
 {% endblock %}
 
@@ -797,7 +810,7 @@ body {
             <div class="sec-label" style="margin-bottom:5px">Academic timetable</div>
             <div class="sec-title" style="font-size:1rem">{% if not timetable_status_checked %}Timetable status temporarily unavailable{% elif owner_timetable_published %}Timetable shared with members{% elif not founder_timetable_available %}Timetable Source Not Uploaded{% elif not owner_timetable_cohort_selected %}Select Your Class Timetable{% elif not owner_timetable_has_entries %}No Timetable Entries Yet{% else %}Timetable ready for your review{% endif %}</div>
             <div class="sec-sub" style="margin-top:5px">{% if not timetable_status_checked %}We could not check the timetable right now. Please try again shortly.{% elif owner_timetable_published %}Review or correct your saved schedule at any time. Updates are shared with your members when saved.{% elif not founder_timetable_available %}Your provider has not uploaded the timetable workbook yet. Upload it through the founder timetable source workflow when it becomes available.{% elif not owner_timetable_cohort_selected %}Choose the appropriate class or cohort to view its timetable using the existing timetable management page.{% elif not owner_timetable_has_entries %}Your selected class currently has no published timetable entries. Review and add the available schedule before sharing it with members.{% else %}Your provider uploaded the workbook. Select your course, review the schedule, then save and share it with your members.{% endif %}</div>
-            {% if timetable_management_url %}<a class="btn btn-g" href="{{ timetable_management_url }}" style="display:inline-flex;margin-top:10px;text-decoration:none">Configure academic timetable</a>{% endif %}
+            {% if timetable_management_url %}<button class="btn btn-g" type="button" id="openOwnerTimetableDialog" aria-haspopup="dialog" aria-controls="ownerTimetableDialog" style="display:inline-flex;margin-top:10px">Configure academic timetable</button>{% endif %}
           </div>
         </div>
 
@@ -1084,12 +1097,51 @@ body {
   </div><!-- /page-viewport -->
 </div><!-- /shell -->
 
+{% if timetable_management_url %}
+<dialog class="owner-timetable-dialog" id="ownerTimetableDialog" aria-labelledby="ownerTimetableDialogTitle">
+  <div class="owner-timetable-dialog-header">
+    <h2 id="ownerTimetableDialogTitle">Academic timetable configuration</h2>
+    <span class="owner-timetable-loading" id="ownerTimetableLoading" role="status" aria-live="polite">Loading timetable tools…</span>
+    <button class="btn btn-g" type="button" id="closeOwnerTimetableDialog" aria-label="Close timetable configuration">Close</button>
+  </div>
+  <iframe class="owner-timetable-frame" id="ownerTimetableFrame" title="Tenant academic timetable configuration" loading="lazy"></iframe>
+</dialog>
+{% endif %}
+
 {% endblock %}
+
 
 {% block extra_js %}
 <script>
 (function(){
 "use strict";
+
+var timetableOpen = document.getElementById("openOwnerTimetableDialog");
+var timetableDialog = document.getElementById("ownerTimetableDialog");
+var timetableFrame = document.getElementById("ownerTimetableFrame");
+var timetableClose = document.getElementById("closeOwnerTimetableDialog");
+var timetableLoading = document.getElementById("ownerTimetableLoading");
+if (timetableOpen && timetableDialog && timetableFrame) {
+  var closeTimetableDialog = function(){
+    if (timetableDialog.open) timetableDialog.close();
+    document.body.classList.remove("owner-timetable-open");
+    timetableOpen.focus();
+  };
+  timetableOpen.addEventListener("click", function(){
+    if (!timetableFrame.getAttribute("src")) timetableFrame.src = "{{ timetable_management_url|escapejs }}";
+    if (!timetableDialog.open) timetableDialog.showModal();
+    document.body.classList.add("owner-timetable-open");
+    if (timetableClose) timetableClose.focus();
+  });
+  timetableFrame.addEventListener("load", function(){
+    if (timetableLoading) timetableLoading.hidden = true;
+  });
+  if (timetableClose) timetableClose.addEventListener("click", closeTimetableDialog);
+  timetableDialog.addEventListener("close", function(){
+    document.body.classList.remove("owner-timetable-open");
+    timetableOpen.focus();
+  });
+}
 
 /* ── Loading overlay ── */
 var ov = document.getElementById("ov");

@@ -1,5 +1,13 @@
 # Remediation Log
 
+## Keep owner timetable configuration on the owner dashboard (2026-12-01)
+
+- Finding: The dashboard CTA linked directly to `/system/#timetable`, which navigated owners into the broader system interface. The tenant state API also returned every configured cohort schedule to student readers although the UI selected one cohort.
+- Change: Replaced the navigation link with a keyboard-accessible native dialog that loads the existing tenant `/timetable/` workflow in a responsive same-origin frame. The owner dashboard remains loaded and the existing tenant timetable APIs and schema remain the configuration and publication source of truth. Student timetable reads now include schedules and venues only for the configured cohort. Added/updated regression assertions for the dashboard dialog route and reader cohort filtering.
+- Files touched: `templates/owner_dashboard.html`, `mysite/service/views.py`, `mysite/service/tests.py`, `mysite/core/views.py`, `mysite/core/tests.py`, `docs/REMEDIATION_LOG.md`.
+- Before/after evidence: Before, the CTA href ended in `/system/#timetable`; after, it opens an in-dashboard dialog and its frame targets the active tenant's `/timetable/` route. Before, published reader JSON carried the complete state schedule list; after, reader JSON filters by the saved cohort. `python3 -m compileall -q .`, `git diff --check`, and `node scripts/test_public_timetable_demo.js` pass. Django checks, migration checks, JavaScript template rendering, and automated Django tests could not run because Django is not installed in the available Python environment. No browser session or uploaded founder workbook has yet been used to exercise real course extraction and publication.
+- Remaining risk: The existing workbook parser remains browser-side and assumes its current worksheet layout. No actual founder workbook was available in this task context to establish why a particular catalogue returned zero courses. The modal reuses the existing timetable manager, so it still exposes that existing manager interface inside the owner dialog. Unique error IDs and correlated backend diagnostics have not been implemented for every catalogue/save/publish failure. Full workflow, browser viewport, and database-backed verification remain outstanding.
+
 ## Normalize Django migration recorder history before graph comparisons (2026-12-01)
 
 - Finding: The Render startup log for commit `1ff5091` shows recovery exiting with `TypeError: unsupported operand type(s) for -: 'set' and 'dict'`. Django's `MigrationRecorder.applied_migrations()` returns a mapping keyed by migration node, but the new history-aware code performed set subtraction against that mapping.

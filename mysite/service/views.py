@@ -1112,7 +1112,7 @@ def owner_dashboard(request, *args, **kwargs):
         and owner_timetable_has_entries
     )
     timetable_management_url = (
-        f"{_tenant_base_path(request=request, tenant=tenant)}/system/#timetable"
+        f"{_tenant_base_path(request=request, tenant=tenant)}/timetable/"
         if tenant else ''
     )
     

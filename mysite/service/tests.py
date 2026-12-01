@@ -136,10 +136,13 @@ class CrossDeviceLoginTests(CacheIsolationMixin, TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Timetable Source Not Uploaded")
         self.assertContains(response, "/t/timetable-status/501/")
+        self.assertContains(response, 'id="openOwnerTimetableDialog"')
+        self.assertContains(response, 'id="ownerTimetableDialog"')
         self.assertContains(
             response,
-            f"/t/timetable-status/501/{tenant.tenant_key}/system/#timetable",
+            f"/t/timetable-status/501/{tenant.tenant_key}/timetable/",
         )
+        self.assertNotContains(response, 'href="/t/timetable-status/501/' + tenant.tenant_key + '/system/#timetable"')
         self.assertNotContains(response, "setup=1")
 
     def test_public_member_login_lookup_does_not_query_tenants(self):
