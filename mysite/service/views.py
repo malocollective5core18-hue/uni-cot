@@ -29,6 +29,7 @@ from django.views.decorators.http import require_http_methods
 
 from .models import OwnerUser, Member, Comment
 from core.models import FounderTimetableSource, SystemSetting, TenantTimetableState, User as CoreUser, UserGroup, UserGroupMember
+from core.permissions import is_public_founder_staff_request
 from customers.models import CRTenant, TenantSubscription, create_owner_tenant, get_base_domain
 
 
@@ -728,7 +729,9 @@ def system_demo(request, *args, **kwargs):
         'owner_admin_authenticated': owner_admin_authenticated,
         'is_real_timetable_tenant': is_real_timetable_tenant,
         'demo_timetable': demo_timetable,
-        'can_manage_timetable': owner_admin_authenticated or demo_timetable,
+        'can_manage_timetable': owner_admin_authenticated or (
+            demo_timetable and is_public_founder_staff_request(request)
+        ),
         'owner_timetable_setup_mode': owner_timetable_setup_mode,
         'integrated_timetable': True,
     })
@@ -1109,7 +1112,7 @@ def owner_dashboard(request, *args, **kwargs):
         and owner_timetable_has_entries
     )
     timetable_management_url = (
-        f"{_tenant_base_path(request=request, tenant=tenant)}/timetable/?manage=1"
+        f"{_tenant_base_path(request=request, tenant=tenant)}/system/#timetable"
         if tenant else ''
     )
     

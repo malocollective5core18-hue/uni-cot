@@ -287,6 +287,7 @@ class FounderTimetableSource(models.Model):
     id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
     file = models.FileField(upload_to='system/timetables/', storage=PrivateWorkbookCloudinaryStorage())
     original_filename = models.CharField(max_length=255)
+    student_sheet_name = models.CharField(max_length=100, blank=True, default='')
     version = models.PositiveIntegerField(default=1)
     uploaded_by_id = models.BigIntegerField(blank=True, null=True)
     uploaded_at = models.DateTimeField(auto_now=True)

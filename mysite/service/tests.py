@@ -138,7 +138,7 @@ class CrossDeviceLoginTests(CacheIsolationMixin, TestCase):
         self.assertContains(response, "/t/timetable-status/501/")
         self.assertContains(
             response,
-            f"/t/timetable-status/501/{tenant.tenant_key}/timetable/?manage=1",
+            f"/t/timetable-status/501/{tenant.tenant_key}/system/#timetable",
         )
         self.assertNotContains(response, "setup=1")
 

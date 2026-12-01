@@ -97,8 +97,12 @@ window.UniCotTimetable = (() => {
         return normalized || 'NIT • First Semester 2026/2027';
       }
 
-      function parseNitExcelWorkbook(workbook) {
-        const sheetName = workbook.SheetNames.find(n => n.toLowerCase().includes('student')) || workbook.SheetNames[0];
+      function parseNitExcelWorkbook(workbook, preferredSheetName = '') {
+        const sheetName = preferredSheetName
+          ? workbook.SheetNames.find(n => n === preferredSheetName)
+          : workbook.SheetNames.find(n => n.toLowerCase().includes('student'));
+        if (preferredSheetName && !sheetName) throw new Error(`Selected student worksheet “${preferredSheetName}” is missing from the uploaded workbook.`);
+        if (!sheetName) throw new Error('This workbook has no Students worksheet. Choose its student timetable worksheet in the founder dashboard.');
         const ws = workbook.Sheets[sheetName];
         if (!ws || !ws['!ref']) throw new Error('Selected Excel sheet is empty.');
 
@@ -224,7 +228,7 @@ window.UniCotTimetable = (() => {
 
       async function initData() {
         if (DEMO_MODE) {
-          const demoState = window.UniCotDemoStorage.read(DEMO_STORAGE_KEY);
+          const demoState = CAN_MANAGE ? window.UniCotDemoStorage.read(DEMO_STORAGE_KEY) : null;
           if (demoState) {
             state.schedules = demoState.schedules;
             if (Array.isArray(demoState.venues)) state.venues = demoState.venues;
@@ -267,7 +271,7 @@ window.UniCotTimetable = (() => {
             const saved = payload.data;
             const workbookResponse = await fetch(payload.source.url, { cache: 'no-store' });
             if (!workbookResponse.ok) throw new Error('The updated shared Excel timetable could not be downloaded.');
-            const parsed = parseNitExcelWorkbook(XLSX.read(new Uint8Array(await workbookResponse.arrayBuffer()), { type: 'array' }));
+            const parsed = parseNitExcelWorkbook(XLSX.read(new Uint8Array(await workbookResponse.arrayBuffer()), { type: 'array' }), payload.source?.student_sheet_name || '');
             const key = item => [
               item.cohort,
               item.originalDay || item.day,
@@ -320,7 +324,7 @@ window.UniCotTimetable = (() => {
           const workbookResponse = await fetch(payload.source.url, { cache: 'no-store' });
           if (!workbookResponse.ok) throw new Error('The shared Excel timetable could not be downloaded.');
           const workbook = XLSX.read(new Uint8Array(await workbookResponse.arrayBuffer()), { type: 'array' });
-          const imported = parseNitExcelWorkbook(workbook);
+          const imported = parseNitExcelWorkbook(workbook, payload.source?.student_sheet_name || '');
           state.institutionTitle = imported.institutionTitle;
           state.schedules = imported.schedules;
           state.venues = imported.venues;
@@ -378,13 +382,13 @@ window.UniCotTimetable = (() => {
       }
 
       function persistData() {
+        if (!CAN_MANAGE) return;
         if (DEMO_MODE) {
           if (!window.UniCotDemoStorage.write(DEMO_STORAGE_KEY, { ...timetableStatePayload(), sourceVersion })) {
             showToast('Demo changes could not be saved in this browser.', 'error');
           }
           return;
         }
-        if (!CAN_MANAGE) return;
         clearTimeout(saveTimer);
         saveTimer = setTimeout(async () => {
           try {
@@ -402,6 +406,7 @@ window.UniCotTimetable = (() => {
       }
 
       function undoLastAction() {
+        if (!CAN_MANAGE) return;
         if (state.historyStack.length === 0) return;
         state.schedules = JSON.parse(state.historyStack.pop());
         persistData();
@@ -675,6 +680,7 @@ window.UniCotTimetable = (() => {
       }
 
       function setScheduleStatus(newStatus) {
+        if (!CAN_MANAGE) return;
         if (!state.activeScheduleId) return;
         pushHistory();
         const sch = state.schedules.find(s => s.id === state.activeScheduleId);
@@ -691,6 +697,7 @@ window.UniCotTimetable = (() => {
       }
 
       function clearScheduleStatus() {
+        if (!CAN_MANAGE) return;
         if (!state.activeScheduleId) return;
         pushHistory();
         const sch = state.schedules.find(s => s.id === state.activeScheduleId);
@@ -705,6 +712,7 @@ window.UniCotTimetable = (() => {
       }
 
       function enterSwitchMode() {
+        if (!CAN_MANAGE) return;
         if (!state.activeScheduleId) return;
         state.switchSourceId = state.activeScheduleId;
         closeModals();
@@ -796,6 +804,7 @@ window.UniCotTimetable = (() => {
       }
 
       function executeScheduleSwitch() {
+        if (!CAN_MANAGE) return;
         const s1 = state.schedules.find(s => s.id === state.switchSourceId);
         const s2 = state.schedules.find(s => s.id === state.switchTargetId);
         if (!s1 || !s2) return;
@@ -888,6 +897,7 @@ window.UniCotTimetable = (() => {
       }
 
       function applySundayReview() {
+        if (!CAN_MANAGE) return;
         const pairs = getTemporarySwaps();
         pushHistory();
         pairs.forEach(({ a, b }) => {
@@ -1191,6 +1201,7 @@ window.UniCotTimetable = (() => {
       }
 
       function confirmVenue() {
+        if (!CAN_MANAGE) return;
         $id('venueConfirmModal').classList.remove('open');
         if (!venuePick.pending) return;
         venuePick.venue = venuePick.pending;
@@ -1218,6 +1229,7 @@ window.UniCotTimetable = (() => {
       }
 
       function openVenueDrawer(preselectScheduleId = null) {
+        if (!CAN_MANAGE) return;
         $id('vfDay').innerHTML = DAYS.map(d => `<option value="${d}">${d}</option>`).join('');
         const subjOpts = ['<option value="">No subject</option>'];
         uniqueSubjects().forEach(x => subjOpts.push(`<option value="${x.id}">${x.code} \u2013 ${x.title}</option>`));
@@ -1266,6 +1278,7 @@ window.UniCotTimetable = (() => {
       }
 
       function addClassInVenue(c) {
+        if (!CAN_MANAGE) return;
         const blockers = cohortBlockers();
         if (blockers.length) { showToast(state.cohort + ' already has ' + blockers[0].code + ' at this time.', 'warning'); return false; }
         const info = tempWindowInfo();
@@ -1293,6 +1306,7 @@ window.UniCotTimetable = (() => {
       }
 
       function finishAdd(c) {
+        if (!CAN_MANAGE) return;
         const venue = venuePick.venue;
         if (!venue && !venuePick.template) return;
         if (!addClassInVenue(c)) return;
@@ -1331,6 +1345,7 @@ window.UniCotTimetable = (() => {
       }
 
       function openTempEdit(id) {
+        if (!CAN_MANAGE) return;
         const t = state.schedules.find(x => x.id === id && x.temp);
         if (!t) return;
         editTempId = id;
@@ -1366,6 +1381,7 @@ window.UniCotTimetable = (() => {
       }
 
       function saveTempEdit() {
+        if (!CAN_MANAGE) return;
         const t = state.schedules.find(x => x.id === editTempId && x.temp);
         if (!t) { $id('tempEditModal').classList.remove('open'); return; }
         const subSel = $id('teSubject').value;
@@ -1392,6 +1408,7 @@ window.UniCotTimetable = (() => {
       }
 
       function removeTempEdit() {
+        if (!CAN_MANAGE) return;
         if (!editTempId) return;
         pushHistory();
         state.schedules = state.schedules.filter(x => x.id !== editTempId);
@@ -1466,6 +1483,8 @@ window.UniCotTimetable = (() => {
       }
 
       function updateTimetableAvailability() {
+        const sectionRoot = document.getElementById('timetableDashboardSection');
+        if (sectionRoot) sectionRoot.classList.toggle('timetable-empty-state', REAL_TENANT && state.timetableStatus === 'not_provided');
         const notice = document.getElementById('timetableStatusNotice');
         const tableScroll = document.querySelector('.table-scroll');
         const title = document.getElementById('timetableStatusTitle');
@@ -1486,8 +1505,11 @@ window.UniCotTimetable = (() => {
         } else if (REAL_TENANT && state.timetableStatus === 'not_provided') {
           showNotice = true;
           title.textContent = 'Timetable not yet provided';
-          message.textContent = 'Your provider has not supplied a timetable yet. Please check again after your provider uploads the timetable workbook.';
-          if (ownerLink) ownerLink.hidden = !CAN_MANAGE;
+          message.textContent = '';
+          if (ownerLink) {
+            ownerLink.href = 'https://uni-cot-mmt1.onrender.com/';
+            ownerLink.hidden = false;
+          }
           tableScroll.hidden = true;
         } else if (REAL_TENANT && state.timetableStatus === 'owner_setup' && !(CAN_MANAGE && OWNER_SETUP_MODE)) {
           showNotice = true;
@@ -1756,6 +1778,7 @@ window.UniCotTimetable = (() => {
         if (undoBtn) undoBtn.addEventListener('click', undoLastAction);
         const resetBtn = document.getElementById('resetBtn');
         if (resetBtn) resetBtn.addEventListener('click', () => {
+          if (!CAN_MANAGE) return;
           pushHistory();
           if (DEMO_MODE) window.UniCotDemoStorage.remove(DEMO_STORAGE_KEY);
           state.schedules = JSON.parse(JSON.stringify(INITIAL_SCHEDULES));
@@ -1988,8 +2011,6 @@ window.UniCotTimetable = (() => {
           const root = document.getElementById('timetableDashboardSection');
           root?.classList.remove('timetable-manager');
           root?.classList.add('timetable-reader');
-          const topbar = root?.querySelector('.topbar');
-          if (topbar) topbar.hidden = true;
           if (initialized) {
             try { await initData(); } catch (_) { state.timetableStatus = 'unavailable'; }
             render();
@@ -2032,8 +2053,9 @@ window.UniCotTimetable = (() => {
         } catch (error) {
           CAN_MANAGE = false;
           OWNER_SETUP_MODE = false;
-          const topbar = document.querySelector('#timetableDashboardSection .topbar');
-          if (topbar) topbar.hidden = true;
+          const root = document.getElementById('timetableDashboardSection');
+          root?.classList.remove('timetable-manager');
+          root?.classList.add('timetable-reader');
           return false;
         }
       }

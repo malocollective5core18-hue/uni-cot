@@ -677,7 +677,7 @@ def timetable(request, *args, **kwargs):
         from service.views import _has_owner_admin_access
         can_manage = _has_owner_admin_access(request, tenant)
     elif demo_mode:
-        can_manage = True
+        can_manage = is_public_founder_staff_request(request)
     owner_setup_mode = bool(can_manage and is_real_tenant and _tenant_timetable_requires_setup(tenant))
     return render(request, 'timetable.html', {
         'tenant': tenant,
@@ -726,6 +726,7 @@ def _founder_timetable_source_payload():
         return None
     return {
         'filename': source.original_filename,
+        'student_sheet_name': source.student_sheet_name,
         'version': source.version,
         'uploaded_at': source.uploaded_at.isoformat() if source.uploaded_at else None,
     }
@@ -1015,10 +1016,14 @@ def api_founder_timetable_source(request, *args, **kwargs):
                 return JsonResponse({'success': False, 'error': 'Choose an Excel .xlsx or .xls file.'}, status=400)
             if upload.size > 25 * 1024 * 1024:
                 return JsonResponse({'success': False, 'error': 'Timetable files must be 25 MB or smaller.'}, status=400)
+            student_sheet_name = request.POST.get('student_sheet_name', '').strip()
+            if len(student_sheet_name) > 100:
+                return JsonResponse({'success': False, 'error': 'The selected worksheet name is too long.'}, status=400)
             old_name = current.file.name if current and current.file else None
             if current is None:
                 current = FounderTimetableSource(pk=1, version=0)
             current.original_filename = upload.name[:255]
+            current.student_sheet_name = student_sheet_name
             current.uploaded_by_id = request.user.id
             current.version = max(
                 (current.version or 0) + 1,
@@ -1036,9 +1041,10 @@ def api_founder_timetable_source(request, *args, **kwargs):
             storage = current.file.storage
             current.file = ''
             current.original_filename = ''
+            current.student_sheet_name = ''
             current.uploaded_by_id = None
             current.version = (current.version or 0) + 1
-            current.save(update_fields=['file', 'original_filename', 'uploaded_by_id', 'version', 'uploaded_at'])
+            current.save(update_fields=['file', 'original_filename', 'student_sheet_name', 'uploaded_by_id', 'version', 'uploaded_at'])
             transaction.on_commit(lambda: storage.delete(file_name))
     return JsonResponse({'success': True, 'data': None})
 

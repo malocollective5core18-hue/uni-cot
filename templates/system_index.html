@@ -379,6 +379,8 @@ nav button.admin-login.visible {
 }
 
 .slider-image {
+  width: min(100%, 800px);
+  height: 450px;
   max-width: 800px;
   max-height: 450px;
   border-radius: 12px;
@@ -389,6 +391,7 @@ nav button.admin-login.visible {
   padding-top: 0px;
   transition: transform 0.3s ease;
 }
+.slider-image-error { background: #171a2e !important; outline: 1px solid rgba(255,255,255,.2); }
 
 .slider-image:hover {
   transform: scale(1.02);
@@ -4085,6 +4088,7 @@ footer img:hover {
   }
 
   .slider-image {
+    height: 250px;
     max-height: 250px;
   }
 
@@ -5140,7 +5144,7 @@ footer img:hover {
 #timetableDashboardSection .topbar{top:0}
 #timetableDashboardSection .integrated-timetable-nav{position:sticky;top:0;z-index:850;padding:7px 12px;background:#0f1220}
 #timetableDashboardSection .integrated-timetable-nav button{border:1px solid #526078;border-radius:8px;padding:6px 10px;background:#171a2e;color:#e8eaf6;font-weight:650;cursor:pointer}
-body.timetable-section-open> *:not(header):not(#timetableDashboardSection){display:none!important}
+body.timetable-section-open> *:not(#timetableDashboardSection){display:none!important}
 body.timetable-section-open>#timetableDashboardSection{display:flex!important;flex-direction:column!important}
 body.timetable-print-active> *:not(#timetableDashboardSection){display:none!important}
 body.timetable-print-active>#timetableDashboardSection{display:flex!important;flex-direction:column!important}
@@ -5615,11 +5619,11 @@ body.timetable-print-active>#timetableDashboardSection{display:flex!important;fl
       
       <!-- User Management Tabs -->
       <div class="user-management-tabs">
-        <button class="user-management-tab active" onclick="switchUserTab('framework')">Data Framework</button>
-        <button class="user-management-tab" onclick="switchUserTab('users')">User Management</button>
+        <button class="user-management-tab active" onclick="switchUserTab('framework', this)">Data Framework</button>
+        <button class="user-management-tab" onclick="switchUserTab('users', this)">User Management</button>
         <button class="user-management-tab" onclick="handleExternalTablesAdminAccess()">External Management</button>
-        <button class="user-management-tab" onclick="switchUserTab('groups')">Group Management</button>
-        <button class="user-management-tab" onclick="switchUserTab('settings')">Registration Settings</button>
+        <button class="user-management-tab" onclick="switchUserTab('groups', this)">Group Management</button>
+        <button class="user-management-tab" onclick="switchUserTab('settings', this)">Registration Settings</button>
       </div>
 
       <!-- Data Framework Tab -->
@@ -7503,15 +7507,19 @@ let groupAssignMode = 'normal'; // 'normal' or 'restrict'
 const USER_MANAGEMENT_TABLE_ZOOM_KEY = 'user_management_table_zoom';
 
 function getUserManagementTableZoom() {
-  const storedZoom = parseFloat(localStorage.getItem(USER_MANAGEMENT_TABLE_ZOOM_KEY));
+  let storedZoom = NaN;
+  try { storedZoom = parseFloat(localStorage.getItem(USER_MANAGEMENT_TABLE_ZOOM_KEY)); }
+  catch (error) { /* Keep the default zoom when browser storage is unavailable. */ }
   const zoom = Number.isFinite(storedZoom) ? storedZoom : 0.88;
   return Math.min(1, Math.max(0.68, zoom));
 }
 
 function applyUserManagementTableZoom(zoom) {
   const clampedZoom = Math.min(1, Math.max(0.68, Number(zoom) || 0.88));
-  document.documentElement.style.setProperty('--user-table-zoom', clampedZoom.toFixed(2));
-  localStorage.setItem(USER_MANAGEMENT_TABLE_ZOOM_KEY, String(clampedZoom));
+  const userSection = document.getElementById('userManagementSection') || document.documentElement;
+  userSection.style.setProperty('--user-table-zoom', clampedZoom.toFixed(2));
+  try { localStorage.setItem(USER_MANAGEMENT_TABLE_ZOOM_KEY, String(clampedZoom)); }
+  catch (error) { /* In-memory zoom remains available for this page view. */ }
 
   const badge = document.getElementById('userManagementTableZoomBadge');
   if (badge) {
@@ -7606,7 +7614,7 @@ async function openUserManagement() {
 }
 
 // Switch between user management tabs
-function switchUserTab(tabId) {
+function switchUserTab(tabId, clickedTab) {
   // Get all user management content sections
   const userContents = document.querySelectorAll('.user-management-content');
   userContents.forEach(content => {
@@ -7626,8 +7634,8 @@ function switchUserTab(tabId) {
   }
 
   // Activate the clicked tab button
-  const clickedTab = event.target;
-  clickedTab.classList.add('active');
+  const activeTab = clickedTab || Array.from(userTabs).find(tab => tab.getAttribute('onclick')?.includes(`'${tabId}'`));
+  if (activeTab) activeTab.classList.add('active');
 
   // Initialize registration settings UI when settings tab is opened
   // ONLY if it hasn't been initialized yet
@@ -12766,6 +12774,7 @@ function formatDate(dateString) {
 
 // ================= SLIDER UPDATES =================
 let currentImageIndex = 0;
+let sliderImageLoadGeneration = 0;
 
 function normalizeSliderImageRecord(image) {
   return {
@@ -12807,9 +12816,11 @@ function updateSliderImages(preserveImageId = null) {
     updateSliderIndicators();
     syncImageAutoAdvance();
   } else {
+    sliderImageLoadGeneration += 1;
     const img = document.getElementById('currentImage');
     img.src = '';
     img.alt = 'No images available';
+    img.style.visibility = 'visible';
     img.style.cursor = 'default';
     img.onclick = null;
     document.getElementById('sliderCounter').textContent = '0/0';
@@ -12834,9 +12845,26 @@ function updateImageSlider() {
   }
   
   const currentImage = sliderImages[currentImageIndex];
-  
-  img.src = currentImage.imageData || currentImage.imageUrl;
-  img.alt = currentImage.title;
+  const imageUrl = currentImage.imageData || currentImage.imageUrl;
+  const generation = ++sliderImageLoadGeneration;
+  const candidate = new Image();
+  img.classList.remove('slider-image-error');
+  img.style.visibility = 'hidden';
+  candidate.onload = function() {
+    if (generation !== sliderImageLoadGeneration || sliderImages[currentImageIndex]?.id !== currentImage.id) return;
+    img.src = imageUrl;
+    img.alt = currentImage.title || 'Timetable system image';
+    img.classList.remove('slider-image-error');
+    img.style.visibility = 'visible';
+  };
+  candidate.onerror = function() {
+    if (generation !== sliderImageLoadGeneration || sliderImages[currentImageIndex]?.id !== currentImage.id) return;
+    img.src = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="800" height="450" viewBox="0 0 800 450"><rect width="100%" height="100%" fill="#171a2e"/><text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" fill="#c5c9e8" font-family="Arial,sans-serif" font-size="24">Image unavailable</text></svg>');
+    img.alt = `${currentImage.title || 'Image'} could not be loaded`;
+    img.classList.add('slider-image-error');
+    img.style.visibility = 'visible';
+  };
+  candidate.src = imageUrl;
   
   counter.textContent = `${currentImageIndex + 1}/${sliderImages.length}`;
   
@@ -13230,6 +13258,7 @@ async function openCardManagement() {
 }
 
 let timetableReturnToAdmin = false;
+let timetableHistoryNavigation = false;
 
 function activateIntegratedTimetable(returnToAdmin = false) {
   timetableReturnToAdmin = returnToAdmin;
@@ -13237,6 +13266,10 @@ function activateIntegratedTimetable(returnToAdmin = false) {
   if (!section) return;
   section.hidden = false;
   document.body.classList.add('timetable-section-open');
+  if (window.location.hash !== '#timetable' && !timetableHistoryNavigation) {
+    window.history.pushState({ ...(window.history.state || {}), uniCotTimetable: true }, '', '#timetable');
+  }
+  timetableHistoryNavigation = false;
   const printStyle = document.getElementById('timetablePrintPageStyle');
   if (printStyle) printStyle.media = 'print';
   if (window.UniCotTimetable) void window.UniCotTimetable.init();
@@ -13264,6 +13297,18 @@ async function openScheduleManagement() {
 }
 
 function backFromScheduleManagement() {
+  if (window.location.hash === '#timetable') {
+    if (window.history.state?.uniCotTimetable) {
+      timetableHistoryNavigation = true;
+      window.history.back();
+      return;
+    }
+    window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
+  }
+  closeIntegratedTimetable();
+}
+
+function closeIntegratedTimetable() {
   document.body.classList.remove('timetable-section-open', 'timetable-permission-denied');
   const permissionNotice = document.getElementById('timetablePermissionNotice');
   if (permissionNotice) permissionNotice.hidden = true;
@@ -13278,6 +13323,29 @@ function backFromScheduleManagement() {
   }
   timetableReturnToAdmin = false;
 }
+
+window.addEventListener('popstate', function() {
+  if (window.location.hash === '#timetable') {
+    timetableHistoryNavigation = true;
+    activateIntegratedTimetable(false);
+  } else if (document.body.classList.contains('timetable-section-open')) {
+    closeIntegratedTimetable();
+  }
+});
+window.addEventListener('hashchange', function() {
+  if (window.location.hash === '#timetable' && !document.body.classList.contains('timetable-section-open')) {
+    timetableHistoryNavigation = true;
+    activateIntegratedTimetable(false);
+  } else if (window.location.hash !== '#timetable' && document.body.classList.contains('timetable-section-open')) {
+    closeIntegratedTimetable();
+  }
+});
+document.addEventListener('DOMContentLoaded', function() {
+  if (window.location.hash === '#timetable') {
+    timetableHistoryNavigation = true;
+    activateIntegratedTimetable(false);
+  }
+});
 
 async function openSystemSettings() {
   if (!(await ensureOwnerAdminSectionAccess('System Settings'))) {
@@ -14078,6 +14146,7 @@ if (window.TenantSync) window.TenantSync.subscribe(message => {
   if (message.resource === 'slider-images' && !document.hidden && !isSliderActive()) {
     void fetchSliderImages().then(images => {
       if (Array.isArray(images)) {
+        latestSliderFetchSequence = ++sliderFetchSequence;
         allImages = images.map(normalizeSliderImageRecord);
         updateSliderImages(sliderImages[currentImageIndex]?.id || null);
       }
@@ -14161,18 +14230,25 @@ function clearOldLocalStorage() {
 clearOldLocalStorage();
 
 // Fetch all slider images from database
+let sliderFetchSequence = 0;
+let latestSliderFetchSequence = 0;
 async function fetchSliderImages() {
+    const requestSequence = ++sliderFetchSequence;
+    latestSliderFetchSequence = requestSequence;
     try {
         const response = await fetch(`${API_BASE_URL}/slider-images/`, { cache: 'no-store' });
         const result = await response.json();
         if (result.success) {
+            if (requestSequence !== latestSliderFetchSequence) return [];
             console.log('Slider images loaded:', result.data.length);
             return result.data;
         } else {
+            if (requestSequence !== latestSliderFetchSequence) return [];
             console.error('Failed to fetch images:', result.error);
             return [];
         }
     } catch (error) {
+        if (requestSequence !== latestSliderFetchSequence) return [];
         console.error('Error fetching slider images:', error);
         return [];
     }
@@ -14379,6 +14455,7 @@ function startSliderImagesAutoRefresh() {
     onData: result => {
       const images = Array.isArray(result?.data) ? result.data : [];
       const currentImageId = sliderImages[currentImageIndex]?.id || null;
+      latestSliderFetchSequence = ++sliderFetchSequence;
       allImages = images.map(normalizeSliderImageRecord);
       updateSliderImages(currentImageId);
     },
@@ -14583,39 +14660,9 @@ function renderSliderImages(images) {
     const imageContainer = document.querySelector('.slider-image-container');
     if (!imageContainer) return;
 
+    const currentImageId = sliderImages[currentImageIndex]?.id || null;
     allImages = images.map(normalizeSliderImageRecord);
-    sliderImages = allImages.slice();
-    
-    // Update the current image
-    const currentImage = document.getElementById('currentImage');
-    if (currentImage && sliderImages.length > 0) {
-        const firstImage = sliderImages[0];
-        currentImage.src = firstImage.imageData || firstImage.imageUrl;
-        currentImage.alt = firstImage.title;
-        
-        // If there's a target URL, make it clickable
-        if (firstImage.targetUrl) {
-            currentImage.style.cursor = 'pointer';
-            currentImage.onclick = () => window.open(firstImage.targetUrl, '_blank');
-        } else {
-            currentImage.style.cursor = 'default';
-            currentImage.onclick = null;
-        }
-    }
-    
-    // Store images globally for navigation
-    window.sliderImages = sliderImages;
-    window.currentSlideIndex = 0;
-
-  if (sliderImages.length > 0) {
-        currentImageIndex = 0;
-        updateImageSlider();
-        updateSliderIndicators();
-        syncImageAutoAdvance();
-    } else {
-        stopImageAutoAdvance();
-        updateImageAutoAdvanceBadge();
-    }
+    updateSliderImages(currentImageId);
     
     console.log(`Loaded ${sliderImages.length} slider images from database`);
 }

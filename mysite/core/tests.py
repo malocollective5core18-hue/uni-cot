@@ -682,12 +682,92 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
         self.assertEqual(queries, [])
         rendered = response.content.decode()
         self.assertIn('id="timetableDashboardSection"', rendered)
-        self.assertIn('timetable-manager', rendered)
+        self.assertIn('timetable-reader', rendered)
         self.assertIn('not a published institutional timetable', rendered)
         self.assertIn("window.UniCotTimetable = (() =>", rendered)
         self.assertIn("window.UniCotDemoStorage.write(DEMO_STORAGE_KEY", rendered)
         self.assertIn('onclick="openTimetableShortcut()"', rendered)
         self.assertNotIn('id="scheduleManagementFrame"', rendered)
+
+    def test_public_demo_put_is_rejected_without_database_access(self):
+        request = RequestFactory().put('/api/timetable/state/', data=b'{"state":{}}', content_type='application/json')
+        request.tenant = SimpleNamespace(schema_name='public')
+        request.session = {}
+        queries = []
+        def record_query(execute, sql, params, many, context):
+            queries.append(sql)
+            return execute(sql, params, many, context)
+        with connection.execute_wrapper(record_query):
+            response = views.api_timetable_state(request)
+        self.assertEqual(queries, [])
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('tenant workspace is required', json.loads(response.content)['error'])
+
+    def test_public_founder_staff_can_manage_demo_but_anonymous_reader_cannot(self):
+        from django.contrib.auth.models import AnonymousUser
+        from service.views import system_demo
+
+        request = RequestFactory().get('/service/system/')
+        request.session = {}
+        request.tenant = SimpleNamespace(schema_name='public', name='UNI-COT')
+        request.user = AnonymousUser()
+        queries = []
+        def record_query(execute, sql, params, many, context):
+            queries.append(sql)
+            return execute(sql, params, many, context)
+        with connection.execute_wrapper(record_query):
+            reader_response = system_demo(request)
+        self.assertEqual(queries, [])
+        reader = reader_response.content.decode()
+        self.assertIn('timetable-reader', reader)
+
+        request.user = get_user_model()(is_active=True, is_staff=True)
+        queries = []
+        with connection.execute_wrapper(record_query):
+            founder_response = system_demo(request)
+        self.assertEqual(queries, [])
+        founder = founder_response.content.decode()
+        self.assertIn('timetable-manager', founder)
+
+        standalone_request = RequestFactory().get('/timetable/?demo=1')
+        standalone_request.session = {}
+        standalone_request.tenant = SimpleNamespace(schema_name='public')
+        standalone_request.user = AnonymousUser()
+        queries = []
+        with connection.execute_wrapper(record_query):
+            standalone_reader = views.timetable(standalone_request)
+        self.assertEqual(queries, [])
+        self.assertContains(standalone_reader, 'timetable-reader')
+
+    def test_timetable_restoration_templates_keep_reader_safe_and_workflows_connected(self):
+        templates = settings.BASE_DIR / 'templates'
+        timetable_scripts = (templates / 'timetable/_scripts.html').read_text()
+        timetable_styles = (templates / 'timetable/_styles.html').read_text()
+        dashboard = (templates / 'system_index.html').read_text()
+        founder = (templates / 'admin_only/founder_SAAS_system_control.html').read_text()
+        owner = (templates / 'owner_dashboard.html').read_text()
+
+        self.assertIn("if (!CAN_MANAGE) return;\n        if (DEMO_MODE)", timetable_scripts)
+        self.assertIn("CAN_MANAGE ? window.UniCotDemoStorage.read", timetable_scripts)
+        self.assertIn("ownerLink.href = 'https://uni-cot-mmt1.onrender.com/'", timetable_scripts)
+        self.assertIn("title.textContent = 'Timetable not yet provided'", timetable_scripts)
+        self.assertIn("workbook.SheetNames.find(n => n.toLowerCase().includes('student'))", timetable_scripts)
+        self.assertIn('This workbook has no Students worksheet.', timetable_scripts)
+        self.assertIn('parseNitExcelWorkbook(workbook, payload.source?.student_sheet_name || \'\')', timetable_scripts)
+        self.assertIn('#timetableDashboardSection.timetable-reader #btnKipo', timetable_styles)
+        self.assertIn('function switchUserTab(tabId, clickedTab)', dashboard)
+        self.assertNotIn('const clickedTab = event.target', dashboard)
+        self.assertIn("switchUserTab('users', this)", dashboard)
+        self.assertIn('sliderImageLoadGeneration', dashboard)
+        self.assertIn('candidate.onload', dashboard)
+        self.assertIn('id="founderTimetableSelectedFile"', founder)
+        self.assertIn('Uploading and saving workbook', founder)
+        self.assertIn('id="founderWorkbookReviewDialog"', founder)
+        self.assertIn('id="founderWorkbookSheetList"', founder)
+        self.assertIn('id="founderStudentSheetSelect"', founder)
+        self.assertIn('.fc-upload-status.is-success', founder)
+        self.assertIn('.fc-upload-status.is-error', founder)
+        self.assertIn('Configure academic timetable', owner)
 
     def test_schedule_management_uses_native_timetable_section(self):
         source = (settings.BASE_DIR / 'templates' / 'system_index.html').read_text()
@@ -714,8 +794,10 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response['X-Frame-Options'], 'SAMEORIGIN')
         rendered = response.content.decode()
-        self.assertIn('class="topbar" hidden', rendered)
-        self.assertIn('<header class="topbar" hidden>', rendered)
+        self.assertIn('class="topbar">', rendered)
+        self.assertIn('id="cohortSearch"', rendered)
+        self.assertIn('id="classSelect"', rendered)
+        self.assertIn('#timetableDashboardSection.timetable-reader #btnKipo', rendered)
         self.assertNotIn('Read-only timetable.', rendered)
         self.assertIn(
             '#timetableDashboardSection.timetable-reader table.timetable tbody tr{ height: clamp(38px, 6vh, 46px) !important; }',
@@ -789,8 +871,8 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
     def test_dashboard_timetable_areas_explain_missing_source_and_cohort(self):
         source = (settings.BASE_DIR / 'templates' / 'admin_only' / 'founder_SAAS_system_control.html').read_text()
         owner = (settings.BASE_DIR / 'templates' / 'owner_dashboard.html').read_text()
-        self.assertIn('Timetable Source Not Uploaded', source)
-        self.assertIn("Upload the institution's teaching timetable", source)
+        self.assertIn('Timetable source not uploaded.', source)
+        self.assertIn('Upload the student teaching timetable', source)
         self.assertIn('id="founderTimetableRetry"', source)
         self.assertIn('Unable to update the timetable source:', source)
         self.assertIn('Select Your Class Timetable', owner)
@@ -820,7 +902,7 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
         self.assertIn('state.cohort = cohort;', nav_renderer)
         self.assertIn('render();', nav_renderer)
 
-    def test_public_demo_timetable_exposes_manager_controls_and_local_saves(self):
+    def test_public_demo_timetable_renders_read_only_sample_and_local_save_guard(self):
         request = RequestFactory().get('/timetable/?demo=1')
         queries = []
         def record_query(execute, sql, params, many, context):
@@ -846,7 +928,7 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
         self.assertIn('>UE</button>', panel)
         self.assertNotIn('SAMPLE</span>', panel)
         self.assertNotIn('Synthetic preview only.', panel)
-        self.assertIn('class="timetable-component timetable-manager', rendered)
+        self.assertIn('class="timetable-component timetable-reader', rendered)
         self.assertIn('#timetableDashboardSection.timetable-manager .controls-bar > .control-pill{display:none!important}', rendered)
         self.assertIn('#timetableDashboardSection.timetable-manager .controls-bar{display:flex;justify-content:flex-end}', rendered)
         self.assertIn('#timetableDashboardSection.timetable-manager .controls-bar > .btn{height:24px!important;min-height:24px;padding:0 7px!important;font-size:.62rem!important;', rendered)
@@ -918,7 +1000,7 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
 class MockTimetableStateApiTests(SimpleTestCase):
     """Mock-based API checks; these tests do not prove database behavior."""
 
-    source = {'filename': 'founder.xlsx', 'url': '/private/founder.xlsx', 'version': 4}
+    source = {'filename': 'founder.xlsx', 'student_sheet_name': 'students', 'url': '/private/founder.xlsx', 'version': 4}
 
     def _tenant(self):
         return SimpleNamespace(schema_name='tenant_a', owner_id=12, is_active=True)
@@ -2073,11 +2155,15 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
         with schema_context('public'):
             source = FounderTimetableSource.objects.get(pk=1)
             self.assertEqual(source.version, 8)
+            self.assertEqual(source.student_sheet_name, '')
             self.assertFalse(source.file)
 
         with tempfile.TemporaryDirectory() as media_root, override_settings(MEDIA_ROOT=media_root):
             upload = SimpleUploadedFile('replacement.xlsx', b'workbook')
-            request = RequestFactory().post('/api/founder/timetable-source/', {'file': upload})
+            request = RequestFactory().post('/api/founder/timetable-source/', {
+                'file': upload,
+                'student_sheet_name': 'students',
+            })
             request.user = user
             request.tenant = SimpleNamespace(schema_name='public')
             with patch.object(PrivateWorkbookCloudinaryStorage, '_save', return_value='media/private_workbooks/test/replacement.xlsx'):
@@ -2086,6 +2172,10 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
                         response = views.api_founder_timetable_source(request)
             self.assertEqual(response.status_code, 200)
         self.assertGreater(json.loads(response.content)['data']['version'], 8)
+        self.assertEqual(json.loads(response.content)['data']['student_sheet_name'], 'students')
+        with schema_context('public'):
+            saved_source = FounderTimetableSource.objects.get(pk=1)
+            self.assertEqual(saved_source.student_sheet_name, 'students')
 
     def test_tenant_users_api_rejects_member_and_other_tenant_owner_sessions(self):
         path = f"/t/{self.tenant.subdomain}/{self.tenant.id}/{self.tenant.tenant_key}/api/users/"
