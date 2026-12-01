@@ -928,8 +928,35 @@ def _normalized_timetable_identity(value):
 
 
 @require_http_methods(['GET'])
-def api_owner_timetable_catalogue(request):
+def api_owner_timetable_catalogue(
+    request,
+    tenant_slug=None,
+    tenant_id=None,
+    tenant_key=None,
+):
     try:
+        has_tenant_route_parameters = (
+            tenant_slug is not None
+            or tenant_id is not None
+            or tenant_key is not None
+        )
+        if has_tenant_route_parameters:
+            tenant = getattr(request, 'tenant', None)
+            route_matches_tenant = bool(
+                tenant
+                and getattr(tenant, 'schema_name', None) not in {None, '', 'public'}
+                and str(tenant_slug or '') == str(getattr(tenant, 'subdomain', ''))
+                and str(tenant_id or '') == str(getattr(tenant, 'id', ''))
+                and str(tenant_key or '') == str(getattr(tenant, 'tenant_key', ''))
+            )
+            if not route_matches_tenant:
+                return _timetable_diagnostic_response(
+                    request,
+                    'course_catalogue',
+                    'CATALOGUE_TENANT_MISMATCH',
+                    'The requested tenant identity does not match the active tenant.',
+                    404,
+                )
         return _api_owner_timetable_catalogue(request)
     except ProgrammingError as error:
         return _timetable_diagnostic_response(

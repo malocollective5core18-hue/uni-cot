@@ -1,5 +1,13 @@
 # Remediation Log
 
+## Fix tenant-prefixed catalogue view arguments (2026-12-01)
+
+- Finding: The active root URL configuration includes `core.urls` beneath `/t/<tenant_slug>/<tenant_id>/<tenant_key>/`. Django passes those named route arguments to the catalogue view, whose request-only signature raised `TypeError` before catalogue processing.
+- Change: The catalogue view now accepts the three optional path arguments. When supplied, they must match the non-public tenant already resolved by `TenantMiddleware` on `request.tenant`; mismatches receive a JSON 404. Matching requests continue through the existing owner authorization and catalogue logic. The unprefixed route remains valid.
+- Files touched: `mysite/core/views.py`, `mysite/core/tests.py`, `docs/REMEDIATION_LOG.md`.
+- Before/after evidence: Added focused tests dispatching resolved tenant-prefixed URLs, searching `C`, `CI`, `CIC`, and `CICT`, retaining `with_state=1` and unprefixed access, rejecting manipulated tenant identity, and retaining existing authorization and diagnostic tests. 26 catalogue tests and 2 tenant-routing cache tests pass; `compileall mysite`, `manage.py check`, migration dry run, and `git diff --check` pass. Migration dry run finds no model changes; local database history cannot be checked because PostgreSQL is unavailable.
+- Remaining risk: Live BCIT requests and Render deployment state have not been verified. The supplied traceback establishes this route argument error; this change does not claim unrelated production failures are resolved.
+
 ## Capture original exception for catalogue pipeline 500s (2026-12-01)
 
 - Finding: The global catalogue HTTP 500 handler runs after Django has already handled an exception and therefore has no exception object. It generated a new diagnostic log with `exception_type=None`, while Django's separate traceback log had no matching application error ID.

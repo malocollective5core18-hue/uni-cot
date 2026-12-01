@@ -350,7 +350,14 @@ class OwnerCourseCatalogueCacheTests(SimpleTestCase):
 
 class OwnerCourseCatalogueEndpointFailureTests(SimpleTestCase):
     def setUp(self):
-        self.tenant = SimpleNamespace(id=501, schema_name='bcit', subdomain='bcit', is_active=True, owner_id=73)
+        self.tenant = SimpleNamespace(
+            id=501,
+            schema_name='bcit',
+            subdomain='bcit',
+            tenant_key='B' * 20,
+            is_active=True,
+            owner_id=73,
+        )
         self.source = {'filename': 'students.xlsx', 'student_sheet_name': 'Students', 'version': 12}
         self.indexed = {'institution_title': 'NIT', 'courses': []}
 
@@ -598,6 +605,101 @@ class OwnerCourseCatalogueEndpointFailureTests(SimpleTestCase):
         )
         for path in paths:
             self.assertIs(resolve(path).func, views.api_owner_timetable_catalogue)
+
+    def test_tenant_prefixed_catalogue_dispatch_accepts_route_arguments(self):
+        path = f"/t/{self.tenant.subdomain}/{self.tenant.id}/{self.tenant.tenant_key}/api/timetable/catalogue/"
+        request = self._request(path)
+        matched = resolve(path)
+
+        with patch('service.views._has_owner_admin_access', return_value=True), patch.object(
+            views, '_read_owner_course_catalogue', return_value=(self.source, self.indexed)
+        ) as read_catalogue, patch.object(
+            views.TenantTimetableState.objects,
+            'filter',
+            return_value=Mock(first=Mock(return_value=None)),
+        ):
+            response = matched.func(request, **matched.kwargs)
+
+        self.assertEqual(response.status_code, 200)
+        read_catalogue.assert_called_once_with(request)
+
+    def test_tenant_prefixed_catalogue_search_queries_reach_processing_logic(self):
+        path_template = (
+            f"/t/{self.tenant.subdomain}/{self.tenant.id}/{self.tenant.tenant_key}"
+            '/api/timetable/catalogue/'
+        )
+        for query in ('C', 'CI', 'CIC', 'CICT'):
+            request = self._request(f'{path_template}?q={query}')
+            matched = resolve(path_template)
+            with patch('service.views._has_owner_admin_access', return_value=True), patch.object(
+                views, '_read_owner_course_catalogue', return_value=(self.source, self.indexed)
+            ) as read_catalogue:
+                response = matched.func(request, **matched.kwargs)
+
+            payload = json.loads(response.content)
+            self.assertEqual(response.status_code, 200)
+            self.assertIs(payload['success'], True)
+            self.assertEqual(payload['total_matches'], 0)
+            read_catalogue.assert_called_once_with(request)
+
+    def test_tenant_prefixed_catalogue_with_state_remains_compatible(self):
+        path_template = (
+            f"/t/{self.tenant.subdomain}/{self.tenant.id}/{self.tenant.tenant_key}"
+            '/api/timetable/catalogue/'
+        )
+        path = f'{path_template}?with_state=1'
+        request = self._request(path)
+        matched = resolve(path_template)
+
+        with patch('service.views._has_owner_admin_access', return_value=True), patch.object(
+            views, '_read_owner_course_catalogue', return_value=(self.source, self.indexed)
+        ), patch.object(
+            views.TenantTimetableState.objects,
+            'filter',
+            return_value=Mock(first=Mock(return_value=None)),
+        ):
+            response = matched.func(request, **matched.kwargs)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(json.loads(response.content)['revision'], 0)
+
+    def test_unprefixed_catalogue_route_remains_compatible(self):
+        request = self._request('/api/timetable/catalogue/')
+        with patch('service.views._has_owner_admin_access', return_value=True), patch.object(
+            views, '_read_owner_course_catalogue', return_value=(self.source, self.indexed)
+        ), patch.object(
+            views.TenantTimetableState.objects,
+            'filter',
+            return_value=Mock(first=Mock(return_value=None)),
+        ):
+            response = views.api_owner_timetable_catalogue(request)
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_manipulated_tenant_route_identity_is_rejected(self):
+        mismatches = (
+            ('wrong', self.tenant.id, self.tenant.tenant_key),
+            (self.tenant.subdomain, 502, self.tenant.tenant_key),
+            (self.tenant.subdomain, self.tenant.id, 'C' * 20),
+        )
+        for tenant_slug, tenant_id, tenant_key in mismatches:
+            request = self._request(
+                f"/t/{tenant_slug}/{tenant_id}/{tenant_key}/api/timetable/catalogue/"
+            )
+            with patch(
+                'service.views._has_owner_admin_access',
+                side_effect=AssertionError('tenant mismatch must fail before authorization'),
+            ):
+                response = views.api_owner_timetable_catalogue(
+                    request,
+                    tenant_slug=tenant_slug,
+                    tenant_id=tenant_id,
+                    tenant_key=tenant_key,
+                )
+
+            payload = json.loads(response.content)
+            self.assertEqual(response.status_code, 404)
+            self.assertEqual(payload['error_code'], 'CATALOGUE_TENANT_MISMATCH')
 
 
 class MigrationRecoveryStateTests(SimpleTestCase):
