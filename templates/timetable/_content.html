@@ -1,0 +1,395 @@
+  <!-- Timetable controls; owner-only operations remain enforced by the existing APIs. -->
+  <header class="topbar"{% if not can_manage_timetable %} hidden{% endif %}>
+    <div class="brand">
+      <div class="brand-badge"><span class="brand-dot"></span> UNI-COT</div>
+      <div class="brand-title">
+        <h1>Academic Timetable</h1>
+        <p id="institutionSubtitle">NIT &bull; First Semester 2026/2027</p>
+        {% if demo_timetable %}<p class="demo-data-notice" role="status">Interactive demo · changes are saved only in this browser · not a published institutional timetable</p>{% endif %}
+      </div>
+    </div>
+
+    <div class="controls-bar">
+      <div class="control-pill">
+        <label for="cohortSearch">Find</label>
+        <input type="text" id="cohortSearch" placeholder="e.g. CICT, BAE..." style="width: 115px;" />
+      </div>
+
+      <div class="control-pill manager-class-label" style="display:none"><label>Schedule</label><span>All classes</span></div>
+
+      <div class="control-pill">
+        <label for="classSelect">Class</label>
+        <select id="classSelect"></select>
+      </div>
+
+      <div class="control-pill" style="padding: 2px 3px;">
+        <button class="btn btn-ghost" id="prevWeekBtn" style="height: 22px; padding: 0 6px; border: none;">&larr;</button>
+        <select id="weekSelect">
+          <option value="Week 1">Week 1</option>
+          <option value="Week 2">Week 2</option>
+          <option value="Week 3">Week 3</option>
+          <option value="Week 4">Week 4</option>
+        </select>
+        <button class="btn btn-ghost" id="nextWeekBtn" style="height: 22px; padding: 0 6px; border: none;">&rarr;</button>
+      </div>
+
+      <button class="btn btn-ghost" id="layoutToggleBtn" class="hide-on-mobile" title="Flip Grid Orientation">&#8645; Flip</button>
+      <button class="btn btn-ghost" id="undoBtn" title="Undo">&#8630; Undo</button>
+      <button class="btn btn-ghost" id="resetBtn" class="hide-on-mobile" title="Reset">Reset</button>
+      <button class="btn btn-venue" id="openVenuePanelBtn">
+        <span>venue</span>
+        <span style="font-size: 0.95rem; line-height: 1;">+</span>
+      </button>
+      {% if is_real_timetable_tenant and owner_timetable_setup_mode %}<button type="button" class="btn btn-primary-dark" id="publishTimetableBtn" disabled>Save &amp; share timetable</button>{% endif %}
+    </div>
+  </header>
+
+  <!-- Switch Mode Banner -->
+  <div class="switch-banner" id="switchBanner">
+    <div>
+      <strong>&#8644; Switch Mode:</strong>
+      <span id="switchBannerText">Click a second lesson card to swap time slots.</span>
+    </div>
+    <button class="btn btn-ghost" id="cancelSwitchModeBtn" style="height: 23px; font-size: 0.7rem;">Cancel</button>
+  </div>
+
+
+  <!-- Progressive next-step coach -->
+  <div class="coach-bar" id="coachBar">
+    <div class="coach-step">
+      <span class="coach-num" id="coachNum">1</span>
+      <span id="coachText">Open a lesson card to mark Kipo / Hakipo or change venue.</span>
+    </div>
+    <div class="coach-actions">
+      <button class="btn btn-ghost" id="coachDismissBtn" style="height:28px;font-size:0.68rem;">Got it</button>
+    </div>
+  </div>
+
+  <!-- Main Workspace -->
+  <main class="workspace">
+    <div class="sheet-card">
+      <div class="sheet-header">
+        <div class="sheet-header-left">
+          <div class="cohort-pill" id="cohortHeading">BAE (54) • Week 1</div>
+          <div class="manager-cohort-nav" id="managerCohortNav" aria-label="Timetable cohorts and next period status"></div>
+        </div>
+        <div class="print-heading" id="printInstitutionTitle">Academic Timetable</div>
+        <button type="button" class="btn btn-ghost timetable-print-button" id="printTimetableBtn" title="Open the print dialog to save this timetable as a PDF" aria-label="Download timetable as PDF">⬇ Download PDF</button>
+      </div>
+
+      <div class="timetable-status-notice" id="timetableStatusNotice" role="status" aria-live="polite" hidden>
+        <strong id="timetableStatusTitle"></strong>
+        <span id="timetableStatusMessage"></span>
+        <a id="timetableOwnerLink" href="{% if tenant_base_path %}{{ tenant_base_path }}/service/welcome/{% else %}{% url 'service:welcome' %}{% endif %}" hidden>Open the owner portal</a>
+        <button type="button" class="btn btn-ghost" id="timetableRetryBtn" onclick="window.UniCotTimetable && window.UniCotTimetable.retry()" hidden>Retry</button>
+      </div>
+
+      <div class="table-scroll">
+        <table class="timetable" id="timetableGrid"></table>
+      </div>
+    </div>
+    <section class="exam-download-panel" id="examDownloadPanel" aria-label="Examination timetable downloads"{% if not demo_timetable %} hidden{% endif %}>
+      <span class="exam-download-title">Examination timetables</span>
+      {% if demo_timetable %}
+      <a class="exam-download-button" id="demoTest1Download" href="{% url 'api_demo_exam_timetable_pdf' exam_type='test1' %}" download="DEMO_TEST01_BAE65_SAMPLE.pdf">Test 01</a>
+      <button type="button" class="exam-download-button" disabled aria-label="Test 02 preview is not available">Test 02</button>
+      <button type="button" class="exam-download-button" disabled aria-label="UE preview is not available">UE</button>
+      {% else %}
+      <button type="button" class="exam-download-button" data-exam-download="test1" hidden>Test 1 <span class="exam-new-badge" data-exam-new="test1" hidden>NEW</span></button>
+      <button type="button" class="exam-download-button" data-exam-download="test2" hidden>Test 2 <span class="exam-new-badge" data-exam-new="test2" hidden>NEW</span></button>
+      <button type="button" class="exam-download-button" data-exam-download="ue" hidden>UE <span class="exam-new-badge" data-exam-new="ue" hidden>NEW</span></button>
+      <span id="examDownloadStatus" role="status" aria-live="polite" hidden></span>
+      {% endif %}
+    </section>
+
+  </main>
+
+  <!-- Schedule Action Popover -->
+  <div class="modal-backdrop" id="scheduleModal">
+    <div class="popover-card">
+      <div class="popover-header">
+        <div>
+          <h3 id="modalCourseTitle">AEU 08101</h3>
+          <p id="modalCourseSub">Monday &bull; 08:00 - 10:00</p>
+        </div>
+        <button class="close-btn" id="closeScheduleModal">&times;</button>
+      </div>
+      <div class="popover-body">
+        <div class="detail-grid">
+          <div class="detail-label">Module</div>
+          <div class="detail-val" id="detailCode">AEU 08101</div>
+
+          <div class="detail-label">Lecturer</div>
+          <div class="detail-val" id="detailLecturer">Tabu Manala</div>
+
+          <div class="detail-label">Slot</div>
+          <div class="detail-val" id="detailTime">Monday, 08:00 - 10:00</div>
+
+          <div class="detail-label">Venue</div>
+          <div class="detail-val" id="detailVenue">LR 02 BL10 (104)</div>
+
+          <div class="detail-label">Status</div>
+          <div class="detail-val" id="detailStatus">Scheduled</div>
+        </div>
+
+        <div class="step-dots" id="modalStepDots"><span class="on"></span><span></span></div>
+        <div class="action-stack">
+          <div class="modal-step active" id="modalStep1">
+            <p style="font-size:0.72rem;color:var(--text-muted);margin-bottom:8px;">Step 1 — Is this period present?</p>
+            <div class="action-row">
+              <button class="btn btn-green" id="btnKipo">&#10003; KIPO</button>
+              <button class="btn btn-red" id="btnHakipo">&#10005; HAKIPO</button>
+            </div>
+            <button class="btn btn-ghost" id="btnClearStatus" style="margin-top:7px;width:100%;display:none;">
+              Clear KIPO / HAKIPO
+            </button>
+            <button class="btn btn-ghost" id="btnMoreActions" style="margin-top:8px;width:100%;">
+              Next: Switch / Venue →
+            </button>
+            <button class="btn btn-ghost" id="btnEditTemp" style="margin-top:7px;width:100%;display:none;border-color:rgba(250,204,21,0.55);color:#fde047;font-weight:700;">
+              &#9998; Edit yellow class (info / venue)
+            </button>
+          </div>
+          <div class="modal-step" id="modalStep2">
+            <p style="font-size:0.72rem;color:var(--text-muted);margin-bottom:8px;">Step 2 — Change schedule or room</p>
+            <button class="btn btn-ghost" id="btnStartSwitch" style="border-color: rgba(91,140,255,0.5); color: var(--accent-blue); font-weight: 700; width:100%;">
+              &#8644; SWITCH with another lesson
+            </button>
+            <button class="btn btn-ghost" id="btnQuickVenue" style="width:100%;margin-top:7px;">
+              &#128205; Change Venue
+            </button>
+            <button class="btn btn-ghost" id="btnBackStep1" style="width:100%;margin-top:7px;">
+              ← Back
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Switch Confirmation Modal -->
+  <div class="modal-backdrop" id="switchConfirmModal">
+    <div class="popover-card" style="max-width: 410px;">
+      <div class="popover-header">
+        <div>
+          <h3>Confirm Schedule Swap</h3>
+          <p>Review updated slots before applying</p>
+        </div>
+        <button class="close-btn" id="closeSwitchModal">&times;</button>
+      </div>
+      <div class="popover-body">
+        <div class="switch-compare" id="switchCompareBody"></div>
+        <div class="conflict-box" id="switchConflictBox"></div>
+
+        <div class="form-group" style="margin-bottom:10px;">
+          <label>Swap type</label>
+          <div class="action-row" style="margin-top:4px;">
+            <button class="btn btn-ghost" id="swapTypePermanent" style="border-color:rgba(139,92,246,0.5);">Permanent</button>
+            <button class="btn btn-ghost" id="swapTypeTemporary" style="border-color:rgba(251,191,36,0.5);">Temporary</button>
+          </div>
+          <p id="swapTypeHint" style="font-size:0.68rem;color:var(--text-muted);margin-top:6px;">Permanent: keep until next academic year. Temporary: set an end date; reviewed every Sunday.</p>
+        </div>
+        <div class="form-group" id="tempUntilGroup" style="display:none;margin-bottom:10px;">
+          <label for="swapUntilDate">Temporary until</label>
+          <input type="date" class="form-control" id="swapUntilDate" />
+        </div>
+
+        <div class="action-row">
+          <button class="btn btn-ghost" id="cancelSwitchConfirmBtn">Cancel</button>
+          <button class="btn btn-green" id="confirmSwitchBtn">Confirm Swap</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Sunday review modal for temporary swaps -->
+  <div class="modal-backdrop" id="sundayReviewModal">
+    <div class="popover-card" style="max-width: 440px;">
+      <div class="popover-header">
+        <div>
+          <h3>Sunday review — temporary swaps</h3>
+          <p>Approve to keep, or let them expire</p>
+        </div>
+        <button class="close-btn" id="closeSundayReview">&times;</button>
+      </div>
+      <div class="popover-body">
+        <div id="sundayReviewList" style="display:flex;flex-direction:column;gap:8px;max-height:50vh;overflow-y:auto;"></div>
+        <div class="action-row" style="margin-top:12px;">
+          <button class="btn btn-ghost" id="sundayReviewSkip">Not now</button>
+          <button class="btn btn-green" id="sundayReviewApply">Apply choices</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Venue Management Drawer -->
+  <div class="drawer-backdrop" id="venueDrawer">
+    <div class="drawer-panel">
+      <div class="popover-header">
+        <div>
+          <h3>Venue Manager</h3>
+          <p>Assign rooms &amp; inspect weekly overlaps</p>
+        </div>
+        <button class="close-btn" id="closeVenueDrawer">&times;</button>
+      </div>
+      <div class="drawer-body">
+        <!-- Step 1: when -->
+        <div class="vf-step" id="vfStep1">
+          <div class="vf-step-head">
+            <span class="vf-title">1. When do you need a venue?</span>
+            <button type="button" class="vf-change" id="vfChange1" style="display:none;">Change</button>
+          </div>
+          <div class="vf-step-sum" id="vfSum1" style="display:none;"></div>
+          <div id="vfBody1" style="display:flex;flex-direction:column;gap:8px;">
+            <div class="vf-bar2">
+              <div class="form-group">
+                <label for="vfDay">Day</label>
+                <select class="form-control" id="vfDay"></select>
+              </div>
+              <div class="form-group">
+                <label for="vfFrom">Start</label>
+                <select class="form-control" id="vfFrom"></select>
+              </div>
+            </div>
+            <div class="form-group">
+              <label>How long?</label>
+              <div class="vf-seg" id="vfDur" style="margin-bottom:0;">
+                <button type="button" class="vf-seg-btn" data-dur="1">1 hour</button>
+                <button type="button" class="vf-seg-btn" data-dur="2">2 hours</button>
+              </div>
+            </div>
+            <div class="vf-empty" id="vfDateNote"></div>
+            <div class="vf-empty" id="vfStep1Note" style="color:#fb7185;"></div>
+            <button class="btn btn-green" id="vfFindBtn" disabled>Find open venues</button>
+          </div>
+        </div>
+
+        <!-- Step 2: venue -->
+        <div class="vf-step" id="vfStep2" style="display:none;">
+          <div class="vf-step-head">
+            <span class="vf-title">2. Choose an open venue</span>
+            <button type="button" class="vf-change" id="vfChange2" style="display:none;">Change</button>
+          </div>
+          <div class="vf-step-sum" id="vfSum2" style="display:none;"></div>
+          <div id="vfBody2" style="display:flex;flex-direction:column;gap:6px;">
+            <div class="vf-count" id="vfCount"></div>
+            <div class="vf-venue-tools">
+              <button type="button" class="btn btn-ghost vf-search-toggle" id="vfVenueSearchToggle" aria-label="Search venues" aria-expanded="false" title="Search venue names">🔍</button>
+              <div class="vf-search-wrap" id="vfVenueSearchWrap" hidden>
+                <input class="form-control" id="vfVenueSearch" type="search" placeholder="Search venue names" autocomplete="off" aria-label="Search venue names">
+              </div>
+              <select class="form-control vf-status-filter" id="vfVenueStatusFilter" aria-label="Filter by venue availability">
+                <option value="all">All venue statuses</option>
+                <option value="hakipo">Free - HAKIPO</option>
+                <option value="no-period">No kipindi</option>
+              </select>
+            </div>
+            <div class="vf-chips" id="vfChips"></div>
+          </div>
+        </div>
+
+        <!-- Step 3: subject -->
+        <div class="vf-step" id="vfStep3" style="display:none;">
+          <div class="vf-step-head">
+            <span class="vf-title">3. Which subject will study here?</span>
+          </div>
+          <div class="venue-overview-list" id="vfLessons"></div>
+          <div id="vfAddForm" style="display:none;flex-direction:column;gap:8px;">
+            <div class="vf-chips" id="vfTypeChips">
+              <button type="button" class="venue-chip selected" data-type="Kikao">Kikao</button>
+              <button type="button" class="venue-chip" data-type="Discussion">Discussion</button>
+              <button type="button" class="venue-chip" data-type="Meeting">Meeting</button>
+              <button type="button" class="venue-chip" data-type="Revision">Revision</button>
+              <button type="button" class="venue-chip" data-type="Other">Other</button>
+            </div>
+            <div class="form-group">
+              <label for="vfActSubject">Subject (optional)</label>
+              <select class="form-control" id="vfActSubject"></select>
+            </div>
+            <div class="form-group">
+              <label for="vfActName">Name / agenda (optional)</label>
+              <input class="form-control" id="vfActName" maxlength="60" placeholder="e.g. Group 3 project" />
+            </div>
+            <div class="form-group">
+              <label for="vfActLeader">Led by (optional)</label>
+              <input class="form-control" id="vfActLeader" maxlength="60" placeholder="e.g. Class rep" />
+            </div>
+            <button class="btn btn-green" id="vfAddOtherBtn">Add to timetable</button>
+          </div>
+        </div>
+
+        <div class="vf-step" id="vfTakenWrap">
+          <div class="vf-step-head">
+            <span class="vf-title">Venues we took &mdash; tap to edit</span>
+            <span class="vf-count" id="vfTakenCount"></span>
+          </div>
+          <div class="venue-overview-list" id="vfTakenList"></div>
+        </div>
+
+        <details class="vf-weekly">
+          <summary>Weekly venues (<span id="drawerCohortLabel">BAE (54)</span>)</summary>
+          <div class="venue-overview-list" id="venueOverviewList"></div>
+        </details>
+      </div>
+    </div>
+  </div>
+
+  <!-- Confirm venue popup -->
+  <div class="modal-backdrop" id="venueConfirmModal" style="z-index:130;">
+    <div class="popover-card" style="max-width: 360px;">
+      <div class="popover-header">
+        <div>
+          <h3>Take this venue?</h3>
+          <p>It has no kipindi at your chosen time</p>
+        </div>
+        <button class="close-btn" id="vcClose">&times;</button>
+      </div>
+      <div class="popover-body">
+        <div id="vcVenue" style="font-size:1rem;font-weight:800;color:#5eead4;margin-bottom:4px;"></div>
+        <div id="vcWhen" style="font-size:0.75rem;color:var(--text-secondary);margin-bottom:12px;"></div>
+        <div class="action-row">
+          <button class="btn btn-ghost" id="vcCancel">Cancel</button>
+          <button class="btn btn-green" id="vcConfirm">Confirm</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Edit yellow class popup -->
+  <div class="modal-backdrop" id="tempEditModal" style="z-index:130;">
+    <div class="popover-card">
+      <div class="popover-header">
+        <div>
+          <h3>Edit yellow class</h3>
+          <p id="teSub"></p>
+        </div>
+        <button class="close-btn" id="teClose">&times;</button>
+      </div>
+      <div class="popover-body" style="display:flex;flex-direction:column;gap:8px;">
+        <div class="form-group">
+          <label for="teSubject">Subject</label>
+          <select class="form-control" id="teSubject"></select>
+        </div>
+        <div class="form-group" id="teTitleWrap" style="display:none;">
+          <label for="teTitle">Title</label>
+          <input class="form-control" id="teTitle" maxlength="80" />
+        </div>
+        <div class="form-group">
+          <label for="teLeader">Lecturer / led by</label>
+          <input class="form-control" id="teLeader" maxlength="60" />
+        </div>
+        <div class="form-group">
+          <label for="teVenue">Venue</label>
+          <select class="form-control" id="teVenue"></select>
+          <div class="vf-empty" id="teVenueNote"></div>
+        </div>
+        <div class="action-row">
+          <button class="btn btn-ghost" id="teRemove" style="color:#fb7185;border-color:rgba(251,113,133,0.5);">Remove</button>
+          <button class="btn btn-green" id="teSave">Save</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div class="toast-container" id="toastContainer"></div>

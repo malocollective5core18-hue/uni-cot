@@ -7,6 +7,9 @@
 <title>RING-0 | Time Progress</title>
 <script src="{% static 'js/tenant-sync.js' %}" defer></script>
 <script src="{% static 'js/tenant-live.js' %}" defer></script>
+<script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js" defer></script>
+<script src="{% static 'js/public-timetable-demo.js' %}" defer></script>
+{% include "timetable/_styles.html" %}
 
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css">
@@ -5127,15 +5130,29 @@ footer img:hover {
   </nav>
 </header>
 
-{% if owner_admin_authenticated %}
-<a href="{% if tenant_base_path %}{{ tenant_base_path }}/timetable/{% else %}{% url 'timetable' %}{% endif %}" class="timetable-shortcut" aria-label="Open timetable">📅 Timetable</a>
-{% else %}
-<a class="timetable-shortcut" aria-label="Open timetable" href="{% if is_tenant_system and tenant_base_path %}{{ tenant_base_path }}/timetable/{% elif is_tenant_system %}{% url 'timetable' %}{% else %}{% url 'timetable' %}?demo=1{% endif %}" target="_blank" rel="noopener noreferrer">📅 Timetable</a>
-{% endif %}
+<button type="button" class="timetable-shortcut" aria-label="Open timetable" onclick="openTimetableShortcut()">📅 Timetable</button>
 <style>
 .timetable-shortcut{--system-header-height:72px;position:sticky;top:calc(var(--system-header-height) + 8px);z-index:900;display:inline-flex;align-items:center;gap:5px;width:max-content;max-width:calc(100vw - 24px);margin:8px 0 4px 12px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:999px;background:#fff;color:#164e63;text-decoration:none;font-size:11px;font-weight:650;line-height:1.2;white-space:nowrap;box-shadow:0 2px 8px rgba(15,23,42,.18)}
 @media(max-width:600px){.timetable-shortcut{--system-header-height:64px;margin-left:8px;padding:7px 9px}}
 </style>
+<style>
+#timetableDashboardSection[hidden]{display:none!important}
+#timetableDashboardSection .topbar{top:0}
+#timetableDashboardSection .integrated-timetable-nav{position:sticky;top:0;z-index:850;padding:7px 12px;background:#0f1220}
+#timetableDashboardSection .integrated-timetable-nav button{border:1px solid #526078;border-radius:8px;padding:6px 10px;background:#171a2e;color:#e8eaf6;font-weight:650;cursor:pointer}
+body.timetable-section-open> *:not(header):not(#timetableDashboardSection){display:none!important}
+body.timetable-section-open>#timetableDashboardSection{display:flex!important;flex-direction:column!important}
+body.timetable-print-active> *:not(#timetableDashboardSection){display:none!important}
+body.timetable-print-active>#timetableDashboardSection{display:flex!important;flex-direction:column!important}
+@media print{body.timetable-print-active{background:#fff!important}body.timetable-print-active>#timetableDashboardSection{display:flex!important;flex-direction:column!important}#timetableDashboardSection .integrated-timetable-nav{display:none!important}}
+</style>
+<style id="timetablePrintPageStyle" media="not all">@page{size:A4 landscape;margin:0}</style>
+
+<section id="timetableDashboardSection" class="timetable-component {% if can_manage_timetable %}timetable-manager{% else %}timetable-reader{% endif %}{% if is_real_timetable_tenant %} real-tenant{% endif %}" data-initialized="false" hidden>
+  <div class="integrated-timetable-nav"><button type="button" onclick="backFromScheduleManagement()" aria-label="Return to system dashboard">← Back to system</button></div>
+  <div id="timetablePermissionNotice" class="timetable-status-notice" role="alert" hidden><strong>Owner access required</strong><span>Your owner session could not be verified. Sign in again to manage this timetable.</span></div>
+  {% include "timetable/_content.html" %}
+</section>
 
 <!-- Image Slider Container -->
 <div class="image-slider-container" id="imageSlider">
@@ -5365,10 +5382,7 @@ footer img:hover {
       </div>
     </div>
 
-    <div class="admin-management-section" id="scheduleManagementSection" style="display:none;">
-      <div class="back-to-menu"><button class="admin-modal-btn secondary" onclick="backFromScheduleManagement()">← Back</button></div>
-      <iframe id="scheduleManagementFrame" title="Schedule and Venue Management" data-src="{% if tenant and tenant.schema_name != 'public' %}{{ tenant_base_path }}/timetable/?manage=1{% elif tenant_base_path %}{{ tenant_base_path }}/timetable/?demo=1{% else %}{% url 'timetable' %}?demo=1{% endif %}" style="display:block;width:100%;height:min(82vh,1100px);border:0;border-radius:12px;background:#f8fafc;"></iframe>
-    </div>
+
 
     <!-- CARDS MANAGEMENT SECTION -->
     <div class="admin-management-section" id="cardsManagementSection" style="display: none;">
@@ -7410,6 +7424,7 @@ async function openAdminSection(target) {
 }
 
 async function logoutAdmin() {
+  if (document.body.classList.contains('timetable-section-open')) backFromScheduleManagement();
   document.getElementById('adminDashboard').classList.remove('active');
 
   document.getElementById('dashboardMenu').style.display = 'block';
@@ -13214,33 +13229,54 @@ async function openCardManagement() {
   initializeDashboard();
 }
 
-window.addEventListener('message', function(event) {
-  const frame = document.getElementById('scheduleManagementFrame');
-  if (!frame || event.origin !== window.location.origin || event.source !== frame.contentWindow) return;
-  if (event.data?.type !== 'uni-cot-timetable-frame-height') return;
-  const requestedHeight = Number(event.data.height);
-  if (!Number.isFinite(requestedHeight) || requestedHeight <= 0) return;
-  const minimumHeight = Math.min(window.innerHeight * 0.82, 1100);
-  const nextHeight = Math.min(1800, Math.max(minimumHeight, Math.ceil(requestedHeight)));
-  if (Math.abs(frame.getBoundingClientRect().height - nextHeight) < 2) return;
-  frame.style.height = `${nextHeight}px`;
-});
+let timetableReturnToAdmin = false;
+
+function activateIntegratedTimetable(returnToAdmin = false) {
+  timetableReturnToAdmin = returnToAdmin;
+  const section = document.getElementById('timetableDashboardSection');
+  if (!section) return;
+  section.hidden = false;
+  document.body.classList.add('timetable-section-open');
+  const printStyle = document.getElementById('timetablePrintPageStyle');
+  if (printStyle) printStyle.media = 'print';
+  if (window.UniCotTimetable) void window.UniCotTimetable.init();
+}
+
+async function openTimetableShortcut() {
+  if (IS_OWNER_TENANT_CONTEXT && await hasOwnerAdminSession()) {
+    await openScheduleManagement();
+    return;
+  }
+  activateIntegratedTimetable(false);
+  if (window.UniCotTimetable) await window.UniCotTimetable.setManagementAccess(false);
+}
 
 async function openScheduleManagement() {
   if (!(await ensureOwnerAdminSectionAccess('Schedule and Venue Management'))) return;
-  document.getElementById('dashboardMenu').style.display = 'none';
-  document.getElementById('scheduleManagementSection').style.display = 'block';
-  const frame = document.getElementById('scheduleManagementFrame');
-  if (frame?.dataset.src) {
-    const frameUrl = new URL(frame.dataset.src, window.location.origin);
-    frameUrl.searchParams.set('_schedule_open', String(Date.now()));
-    frame.src = frameUrl.toString();
+  document.getElementById('adminDashboard')?.classList.remove('active');
+  activateIntegratedTimetable(true);
+  const permissionNotice = document.getElementById('timetablePermissionNotice');
+  if (window.UniCotTimetable && !(await window.UniCotTimetable.setManagementAccess(true))) {
+    if (permissionNotice) permissionNotice.hidden = false;
+  } else if (permissionNotice) {
+    permissionNotice.hidden = true;
   }
 }
 
 function backFromScheduleManagement() {
-  document.getElementById('scheduleManagementSection').style.display = 'none';
-  document.getElementById('dashboardMenu').style.display = 'block';
+  document.body.classList.remove('timetable-section-open', 'timetable-permission-denied');
+  const permissionNotice = document.getElementById('timetablePermissionNotice');
+  if (permissionNotice) permissionNotice.hidden = true;
+  const section = document.getElementById('timetableDashboardSection');
+  if (section) section.hidden = true;
+  const printStyle = document.getElementById('timetablePrintPageStyle');
+  if (printStyle) printStyle.media = 'not all';
+  if (timetableReturnToAdmin) {
+    document.getElementById('adminDashboard')?.classList.add('active');
+    const menu = document.getElementById('dashboardMenu');
+    if (menu) menu.style.display = 'block';
+  }
+  timetableReturnToAdmin = false;
 }
 
 async function openSystemSettings() {
@@ -14958,5 +14994,6 @@ async function setRegistrationMethod(method, tableName = null) {
 }
 </script>
 
+{% include "timetable/_scripts.html" %}
 </body>
 </html>

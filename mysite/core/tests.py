@@ -656,7 +656,7 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
         )
 
     def test_venue_picker_can_search_filter_and_prioritize_current_cohort(self):
-        source = (settings.BASE_DIR / 'templates' / 'timetable.html').read_text()
+        source = (settings.BASE_DIR / 'templates' / 'timetable/_scripts.html').read_text() + (settings.BASE_DIR / 'templates' / 'timetable/_content.html').read_text()
         self.assertIn('id="vfVenueSearchToggle"', source)
         self.assertIn('id="vfVenueSearch"', source)
         self.assertIn('id="vfVenueStatusFilter"', source)
@@ -666,23 +666,43 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
         self.assertIn('priority: ownClassHakipo ? 0 : hakipo ? 1 : 2', source)
         self.assertIn('a.priority - b.priority', source)
 
-    def test_schedule_management_iframe_waits_for_owner_gate(self):
+    def test_system_dashboard_renders_browser_local_demo_timetable_in_page(self):
+        from service.views import system_demo
+
+        request = RequestFactory().get('/service/system/')
+        request.session = {}
+        request.tenant = SimpleNamespace(schema_name='public', name='UNI-COT')
+        queries = []
+        def record_query(execute, sql, params, many, context):
+            queries.append(sql)
+            return execute(sql, params, many, context)
+        with connection.execute_wrapper(record_query):
+            response = system_demo(request)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(queries, [])
+        rendered = response.content.decode()
+        self.assertIn('id="timetableDashboardSection"', rendered)
+        self.assertIn('timetable-manager', rendered)
+        self.assertIn('not a published institutional timetable', rendered)
+        self.assertIn("window.UniCotTimetable = (() =>", rendered)
+        self.assertIn("window.UniCotDemoStorage.write(DEMO_STORAGE_KEY", rendered)
+        self.assertIn('onclick="openTimetableShortcut()"', rendered)
+        self.assertNotIn('id="scheduleManagementFrame"', rendered)
+
+    def test_schedule_management_uses_native_timetable_section(self):
         source = (settings.BASE_DIR / 'templates' / 'system_index.html').read_text()
-        section = source[source.index('id="scheduleManagementSection"'):source.index('<!-- CARDS MANAGEMENT SECTION -->')]
-        self.assertIn('id="scheduleManagementFrame"', section)
-        self.assertIn('data-src=', section)
-        self.assertIn('?demo=1', section)
-        self.assertNotIn('setup=1', section)
-        self.assertIn("tenant.schema_name != 'public'", section)
-        self.assertNotRegex(section, r'<iframe[^>]+\ssrc=')
-        self.assertIn("event.source !== frame.contentWindow", source)
-        self.assertIn("uni-cot-timetable-frame-height", source)
-        self.assertIn('Math.abs(frame.getBoundingClientRect().height - nextHeight) < 2', source)
-
+        section = source[source.index('id="timetableDashboardSection"'):source.index('<!-- Image Slider Container -->')]
+        self.assertIn('{% include "timetable/_content.html" %}', section)
+        self.assertIn('hidden', section)
+        self.assertNotIn('id="scheduleManagementFrame"', source)
+        self.assertNotIn('scheduleManagementFrame', source)
+        self.assertNotIn('uni-cot-timetable-frame-height', source)
         opener = source[source.index('async function openScheduleManagement()'):source.index('async function openSystemSettings()')]
-        self.assertLess(opener.index("ensureOwnerAdminSectionAccess('Schedule and Venue Management')"), opener.index('frame.src = frameUrl.toString()'))
+        self.assertLess(opener.index("ensureOwnerAdminSectionAccess('Schedule and Venue Management')"), opener.index('activateIntegratedTimetable(true)'))
+        self.assertIn("classList.add('timetable-section-open')", source)
+        self.assertIn("classList.remove('timetable-section-open'", source)
 
-    def test_timetable_page_allows_same_origin_popup_embedding(self):
+    def test_standalone_timetable_page_remains_available_and_protected(self):
         request = RequestFactory().get('/timetable/')
         queries = []
         def record_query(execute, sql, params, many, context):
@@ -694,21 +714,20 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response['X-Frame-Options'], 'SAMEORIGIN')
         rendered = response.content.decode()
-        self.assertNotIn('class="topbar"', rendered)
-        self.assertNotIn('id="cohortSearch"', rendered)
-        self.assertNotIn('id="classSelect"', rendered)
+        self.assertIn('class="topbar" hidden', rendered)
+        self.assertIn('<header class="topbar" hidden>', rendered)
         self.assertNotIn('Read-only timetable.', rendered)
         self.assertIn(
-            'body.timetable-reader table.timetable tbody tr { height: clamp(38px, 6vh, 46px) !important; }',
+            '#timetableDashboardSection.timetable-reader table.timetable tbody tr{ height: clamp(38px, 6vh, 46px) !important; }',
             rendered,
         )
         self.assertIn('overflow-y: auto', rendered)
-        self.assertIn('function reportTimetableFrameHeight()', rendered)
+        self.assertNotIn('reportTimetableFrameHeight', rendered)
         self.assertIn('id="printTimetableBtn"', rendered)
         self.assertIn('id="cohortHeading">BAE (54) • Week 1</div>', rendered)
-        self.assertIn('body.timetable-reader .sb-title{display:block;-webkit-line-clamp:unset!important;overflow:visible;text-overflow:clip;white-space:normal;overflow-wrap:anywhere}', rendered)
-        self.assertIn('body.timetable-reader .sb-lecturer,body.timetable-reader .sb-venue{display:block!important;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}', rendered)
-        self.assertIn('body.timetable-reader .table-scroll{display:block;flex:0 0 auto;min-height:auto;overflow:visible}', rendered)
+        self.assertIn('#timetableDashboardSection.timetable-reader .sb-title{display:block;-webkit-line-clamp:unset!important;overflow:visible;text-overflow:clip;white-space:normal;overflow-wrap:anywhere}', rendered)
+        self.assertIn('#timetableDashboardSection.timetable-reader .sb-lecturer,#timetableDashboardSection.timetable-reader .sb-venue{display:block!important;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}', rendered)
+        self.assertIn('#timetableDashboardSection.timetable-reader .table-scroll{display:block;flex:0 0 auto;min-height:auto;overflow:visible}', rendered)
         self.assertNotIn('body.timetable-reader .table-scroll{display:block;flex:0 0 auto;min-height:auto;overflow-x:auto', rendered)
         self.assertIn('aria-label="Download timetable as PDF"', rendered)
         self.assertIn('⬇ Download PDF</button>', rendered)
@@ -738,32 +757,34 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
         self.assertIn('NOT HELD', rendered)
         self.assertIn('<title>Academic Timetable</title>', rendered)
         self.assertIn('@page{size:A4 landscape;margin:0}', rendered)
-        self.assertIn('.timetable-status-notice,.exam-download-panel,.drawer-overlay', rendered)
-        self.assertIn('body{padding:6mm!important}', rendered)
+        self.assertIn('#timetableDashboardSection .timetable-status-notice,#timetableDashboardSection .exam-download-panel,#timetableDashboardSection .drawer-overlay', rendered)
+        self.assertIn('#timetableDashboardSection{padding:6mm!important}', rendered)
         self.assertIn('.schedule-block:not(.is-switched){border:1px solid #16875a!important;background:#def4e9!important}', rendered)
         self.assertIn('.schedule-block.is-switched{border:1px solid #7041c2!important;background:#eee7fc!important}', rendered)
-        self.assertIn('.schedule-block.is-obtained,.schedule-block.is-temporary,.schedule-block.is-hakipo,.schedule-block.conflict-venue{display:none!important}', rendered)
+        self.assertIn('#timetableDashboardSection .schedule-block.is-obtained,#timetableDashboardSection .schedule-block.is-temporary,#timetableDashboardSection .schedule-block.is-hakipo,#timetableDashboardSection .schedule-block.conflict-venue{display:none!important}', rendered)
         self.assertIn('window.addEventListener(\'resize\', () => {', rendered)
         self.assertIn(
-            '#scheduleModal { align-items: center !important; justify-content: center !important; padding: 12px !important; }',
+            '#timetableDashboardSection #scheduleModal{ align-items: center !important; justify-content: center !important; padding: 12px !important; }',
             rendered,
         )
 
-    def test_public_timetable_shortcut_uses_existing_page_without_iframe(self):
+    def test_public_timetable_shortcut_uses_native_section_without_new_tab(self):
         source = (settings.BASE_DIR / 'templates' / 'system_index.html').read_text()
-        self.assertNotIn('id="publicTimetablePopup"', source)
-        self.assertNotIn('<iframe', source[source.index('class="timetable-shortcut"'):source.index('<!-- Image Slider Container -->')])
-        self.assertIn("{% url 'timetable' %}?demo=1", source)
-        self.assertIn('target="_blank" rel="noopener noreferrer"', source)
-        self.assertIn('window.addEventListener(\'resize\', updateTimetableShortcutPosition)', source)
-        self.assertIn('position:sticky;top:calc(var(--system-header-height) + 8px)', source)
+        shortcut = source[source.index('class="timetable-shortcut"'):source.index('<!-- Image Slider Container -->')]
+        self.assertIn('class="timetable-shortcut"', shortcut)
+        self.assertIn('onclick="openTimetableShortcut()"', shortcut)
+        self.assertNotIn('target="_blank"', shortcut)
+        self.assertIn('position:sticky;top:calc(var(--system-header-height) + 8px)', shortcut)
         self.assertIn('header.getBoundingClientRect().height', source)
-
-        timetable = (settings.BASE_DIR / 'templates' / 'timetable.html').read_text()
-        self.assertIn("title.textContent = 'No Class Timetable Selected'", timetable)
-        self.assertIn("title.textContent = 'No Timetable Entries'", timetable)
-        self.assertIn("title.textContent = 'Unable to Load Timetable'", timetable)
-        self.assertIn('id="timetableRetryBtn"', timetable)
+        self.assertNotIn('id="scheduleManagementFrame"', source)
+        self.assertIn("title.textContent = 'No Class Timetable Selected'", (settings.BASE_DIR / 'templates' / 'timetable/_scripts.html').read_text())
+        self.assertIn("title.textContent = 'No Timetable Entries'", (settings.BASE_DIR / 'templates' / 'timetable/_scripts.html').read_text())
+        self.assertIn("title.textContent = 'Unable to Load Timetable'", (settings.BASE_DIR / 'templates' / 'timetable/_scripts.html').read_text())
+        self.assertIn('id="timetableRetryBtn"', (settings.BASE_DIR / 'templates' / 'timetable/_content.html').read_text())
+        timetable_script = (settings.BASE_DIR / 'templates' / 'timetable/_scripts.html').read_text()
+        self.assertIn("state.timetableStatus = 'loading'", timetable_script)
+        self.assertIn("title.textContent = 'Loading timetable'", timetable_script)
+        self.assertIn("Unable to load the timetable. Use Retry to try again.", timetable_script)
 
     def test_dashboard_timetable_areas_explain_missing_source_and_cohort(self):
         source = (settings.BASE_DIR / 'templates' / 'admin_only' / 'founder_SAAS_system_control.html').read_text()
@@ -810,6 +831,10 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
         self.assertEqual(response.status_code, 200)
         rendered = response.content.decode()
         self.assertEqual(queries, [])
+        component = (settings.BASE_DIR / 'templates' / 'timetable/_content.html').read_text()
+        styles = (settings.BASE_DIR / 'templates' / 'timetable/_styles.html').read_text()
+        scripts = (settings.BASE_DIR / 'templates' / 'timetable/_scripts.html').read_text()
+        rendered += component + styles + scripts
         self.assertIn('id="examDownloadPanel"', rendered)
         self.assertIn('id="demoTest1Download"', rendered)
         self.assertIn('href="/service/api/demo/exam-pdf/test1/"', rendered)
@@ -821,24 +846,23 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
         self.assertIn('>UE</button>', panel)
         self.assertNotIn('SAMPLE</span>', panel)
         self.assertNotIn('Synthetic preview only.', panel)
-        self.assertIn('class="timetable-manager"', rendered)
-        self.assertIn('body.timetable-manager .controls-bar > .control-pill{display:none!important}', rendered)
-        self.assertIn('body.timetable-manager .controls-bar{display:flex;justify-content:flex-end}', rendered)
-        self.assertIn('body.timetable-manager .controls-bar > .btn{height:24px!important;min-height:24px;padding:0 7px!important;font-size:.62rem!important;', rendered)
+        self.assertIn('class="timetable-component timetable-manager', rendered)
+        self.assertIn('#timetableDashboardSection.timetable-manager .controls-bar > .control-pill{display:none!important}', rendered)
+        self.assertIn('#timetableDashboardSection.timetable-manager .controls-bar{display:flex;justify-content:flex-end}', rendered)
+        self.assertIn('#timetableDashboardSection.timetable-manager .controls-bar > .btn{height:24px!important;min-height:24px;padding:0 7px!important;font-size:.62rem!important;', rendered)
         self.assertIn('justify-content: flex-end;', rendered)
-        self.assertIn('function reportTimetableFrameHeight()', rendered)
-        self.assertIn('body.timetable-manager table.timetable tbody tr{height:auto!important}', rendered)
-        self.assertIn('body.timetable-manager .schedule-block{height:auto!important;', rendered)
-        self.assertIn('workspace.scrollHeight', rendered)
+        self.assertNotIn('reportTimetableFrameHeight', rendered)
+        self.assertIn('#timetableDashboardSection.timetable-manager table.timetable tbody tr{height:auto!important}', rendered)
+        self.assertIn('#timetableDashboardSection.timetable-manager .schedule-block{height:auto!important;', rendered)
         controls = rendered[rendered.index('<div class="controls-bar">'):rendered.index('</div>\n  </header>')]
         self.assertIn('<button class="btn btn-venue" id="openVenuePanelBtn">', controls)
         self.assertIn('<span>venue</span>', controls)
         self.assertNotIn('<div class="bottom-action-bar">', rendered)
-        self.assertIn("window.parent.postMessage({ type: 'uni-cot-timetable-frame-height'", rendered)
+        self.assertNotIn('window.parent.postMessage', rendered)
         self.assertIn('id="institutionSubtitle"', rendered)
         self.assertIn('institutionSubtitle.textContent = formatInstitutionSubtitle(state.institutionTitle)', rendered)
-        self.assertIn('.brand-title p { display: block; font-size: 0.58rem; line-height: 1.15; }', rendered)
-        self.assertNotIn('.brand-title p { display: none; }', rendered)
+        self.assertIn('#timetableDashboardSection .brand-title p{ display: block; font-size: 0.58rem; line-height: 1.15; }', rendered)
+        self.assertNotIn('#timetableDashboardSection .brand-title p{ display: none; }', rendered)
         self.assertIn('<div class="brand">', rendered)
         self.assertIn('const DEMO_MODE = true;', rendered)
         self.assertIn("public-timetable-demo.js", rendered)
@@ -856,7 +880,7 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
         self.assertNotIn('fetch(API_URL', demo_init)
 
     def test_change_venue_targets_existing_schedule_and_keeps_add_flow_separate(self):
-        template = (settings.BASE_DIR / 'templates' / 'timetable.html').read_text()
+        template = (settings.BASE_DIR / 'templates' / 'timetable/_scripts.html').read_text()
         confirm = template[template.index('function confirmVenue()'):template.index('function openVenueDrawer(')]
         add_flow = template[template.index('function finishAdd('):template.index('// ---- "Venues we took"')]
         self.assertIn('venuePick.editScheduleId', confirm)
@@ -1671,7 +1695,7 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
         self.assertContains(response, 'class="timetable-manager real-tenant"')
         self.assertContains(response, 'id="managerCohortNav"')
         self.assertContains(response, 'id="publishTimetableBtn"')
-        self.assertContains(response, 'const OWNER_SETUP_MODE = true;')
+        self.assertContains(response, 'let OWNER_SETUP_MODE = true;')
 
     def test_timetable_setup_mode_only_opens_for_missing_or_stale_publication(self):
         with schema_context('public'):
@@ -1694,7 +1718,7 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
         with schema_context(self.tenant.schema_name):
             with assert_application_queries(self, application_queries=3, schema_switches=3):
                 published = views.timetable(request)
-        self.assertContains(published, 'const OWNER_SETUP_MODE = false;')
+        self.assertContains(published, 'let OWNER_SETUP_MODE = false;')
         self.assertNotContains(published, 'id="publishTimetableBtn"')
 
         with schema_context('public'):
@@ -1702,7 +1726,7 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
         with schema_context(self.tenant.schema_name):
             with assert_application_queries(self, application_queries=3, schema_switches=3):
                 stale = views.timetable(request)
-        self.assertContains(stale, 'const OWNER_SETUP_MODE = true;')
+        self.assertContains(stale, 'let OWNER_SETUP_MODE = true;')
         self.assertContains(stale, 'id="publishTimetableBtn"')
 
     def test_tenant_users_api_requires_owner_session(self):

@@ -667,6 +667,11 @@ def system_demo(request, *args, **kwargs):
         tenant and getattr(tenant, 'schema_name', None) not in {None, '', 'public'}
     )
     owner_admin_authenticated = _has_owner_admin_access(request, tenant) if tenant_requires_owner_admin_gate else False
+    is_real_timetable_tenant = tenant_requires_owner_admin_gate
+    demo_timetable = not is_real_timetable_tenant
+    # The integrated timetable loads owner setup status from its existing state API
+    # after the owner gate succeeds; avoid adding schema-switch queries to this shell view.
+    owner_timetable_setup_mode = False
     analytics = {
         'plan': 'basic',
         'package_label': 'Basic',
@@ -721,6 +726,11 @@ def system_demo(request, *args, **kwargs):
         'owner_analytics': analytics,
         'tenant_requires_owner_admin_gate': tenant_requires_owner_admin_gate,
         'owner_admin_authenticated': owner_admin_authenticated,
+        'is_real_timetable_tenant': is_real_timetable_tenant,
+        'demo_timetable': demo_timetable,
+        'can_manage_timetable': owner_admin_authenticated or demo_timetable,
+        'owner_timetable_setup_mode': owner_timetable_setup_mode,
+        'integrated_timetable': True,
     })
 
 
