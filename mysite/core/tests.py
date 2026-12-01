@@ -16,6 +16,7 @@ from django.contrib.staticfiles import finders
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import IntegrityError, connection, transaction
 from django.db.migrations.executor import MigrationExecutor
+from django.db.migrations.loader import MigrationLoader
 from django.db.migrations.recorder import MigrationRecorder
 from django_tenants.utils import schema_context
 from django.contrib.auth.hashers import check_password, make_password
@@ -136,6 +137,31 @@ class FounderWorkbookValidationTests(SimpleTestCase):
         self.assertTrue(response['X-Request-ID'])
 
 
+class MigrationRecoveryStateTests(SimpleTestCase):
+    def test_model_state_tracks_recorded_migration_graph_not_hardcoded_0007(self):
+        loader = MigrationLoader(None, load=True)
+        applied_to_0007 = set(loader.graph.forwards_plan(TIMETABLE_MIGRATION))
+        historical_models = _migration_state_models(
+            loader=loader,
+            applied_migrations=applied_to_0007,
+        )
+        self.assertNotIn(
+            'student_sheet_name',
+            {field.name for field in historical_models[0]._meta.local_fields},
+        )
+
+        later_migration = ('core', '0009_foundertimetablesource_student_sheet_name')
+        applied_to_0009 = set(loader.graph.forwards_plan(later_migration))
+        current_models = _migration_state_models(
+            loader=loader,
+            applied_migrations=applied_to_0009,
+        )
+        self.assertIn(
+            'student_sheet_name',
+            {field.name for field in current_models[0]._meta.local_fields},
+        )
+
+
 class PrivateWorkbookStorageTests(SimpleTestCase):
     def test_workbooks_upload_as_raw_authenticated_assets(self):
         storage = PrivateWorkbookCloudinaryStorage()
@@ -246,27 +272,34 @@ class TimetableMigrationRecoveryTests(TransactionTestCase):
                 revision=12,
             )
 
-    def test_compatible_public_tables_with_history_at_0006_are_adopted(self):
-        with schema_context("public"):
-            recorder = MigrationRecorder(connection)
-            self.assertIn(PREVIOUS_TIMETABLE_MIGRATION, recorder.applied_migrations())
-            self.assertIn(TIMETABLE_MIGRATION, recorder.applied_migrations())
-            self.models["FounderTimetableSource"].objects.create(
-                id=1,
-                file="system/timetables/public-source.xlsx",
-                original_filename="public-source.xlsx",
-                version=4,
-            )
-            recorder.Migration.objects.filter(
-                app=TIMETABLE_MIGRATION[0], name=TIMETABLE_MIGRATION[1],
-            ).delete()
+    def _record_timetable_migrations(self, *migration_names):
+        recorder = MigrationRecorder(connection)
+        for migration_name in migration_names:
+            recorder.record_applied("core", migration_name)
 
-            self.assertEqual(reconcile_timetable_schema("public"), "adopted")
-            self.assertIn(TIMETABLE_MIGRATION, recorder.applied_migrations())
-            self.assertEqual(
-                self.models["FounderTimetableSource"].objects.get(pk=1).file.name,
-                "system/timetables/public-source.xlsx",
+    def _add_student_sheet_column(self):
+        with connection.cursor() as cursor:
+            cursor.execute(
+                'ALTER TABLE "core_foundertimetablesource" '
+                "ADD COLUMN student_sheet_name varchar(100) NOT NULL DEFAULT ''"
             )
+            cursor.execute(
+                'ALTER TABLE "core_foundertimetablesource" '
+                "ALTER COLUMN student_sheet_name DROP DEFAULT"
+            )
+
+    def test_compatible_tables_with_history_at_0006_are_adopted(self):
+        self._create_tables("FounderTimetableSource", "TenantTimetableState")
+        self._record_data()
+
+        self.assertEqual(reconcile_timetable_schema(self.schema_name), "adopted")
+        applied = MigrationRecorder(connection).applied_migrations()
+        self.assertIn(PREVIOUS_TIMETABLE_MIGRATION, applied)
+        self.assertIn(TIMETABLE_MIGRATION, applied)
+        self.assertEqual(
+            self.models["FounderTimetableSource"].objects.get(pk=1).file.name,
+            "system/timetables/production-source.xlsx",
+        )
 
     def test_fresh_schema_is_left_for_normal_migration_and_creates_both_tables(self):
         self.assertEqual(reconcile_timetable_schema(self.schema_name), "fresh")
@@ -398,7 +431,7 @@ class TimetableMigrationRecoveryTests(TransactionTestCase):
             name=PREVIOUS_TIMETABLE_MIGRATION[1],
         ).delete()
 
-        with self.assertRaisesRegex(TimetableSchemaMismatch, "without the core.0006 predecessor"):
+        with self.assertRaisesRegex(TimetableSchemaMismatch, "core.0006_usergroup_assignment_mode"):
             reconcile_timetable_schema(self.schema_name)
 
         self.assertNotIn(TIMETABLE_MIGRATION, MigrationRecorder(connection).applied_migrations())
@@ -562,7 +595,7 @@ class TimetableMigrationRecoveryTests(TransactionTestCase):
         ).delete()
         MigrationRecorder(connection).record_applied(*TIMETABLE_MIGRATION)
 
-        with self.assertRaisesRegex(TimetableSchemaMismatch, "without its core.0006 predecessor"):
+        with self.assertRaisesRegex(TimetableSchemaMismatch, "core.0006_usergroup_assignment_mode"):
             reconcile_timetable_schema(self.schema_name)
 
         self.assertIn(TIMETABLE_MIGRATION, MigrationRecorder(connection).applied_migrations())
@@ -597,6 +630,88 @@ class TimetableMigrationRecoveryTests(TransactionTestCase):
         )
         self.assertEqual(self.models["FounderTimetableSource"].objects.count(), 1)
         self.assertEqual(self.models["TenantTimetableState"].objects.get(pk=1).revision, 12)
+
+    def test_already_applied_0007_validates_against_its_recorded_state(self):
+        self._create_tables("FounderTimetableSource", "TenantTimetableState")
+        self._record_data()
+        self._record_timetable_migrations("0007_timetable_state_and_shared_source")
+
+        self.assertEqual(reconcile_timetable_schema(self.schema_name), "already-applied")
+
+    def test_already_applied_0007_and_0008_validates_current_physical_schema(self):
+        self._create_tables("FounderTimetableSource", "TenantTimetableState")
+        self._record_data()
+        self._record_timetable_migrations(
+            "0007_timetable_state_and_shared_source",
+            "0008_alter_foundertimetablesource_file",
+        )
+
+        self.assertEqual(reconcile_timetable_schema(self.schema_name), "already-applied")
+
+    def test_production_0007_0008_0009_history_accepts_student_sheet_column(self):
+        self._create_tables("FounderTimetableSource", "TenantTimetableState")
+        self._record_data()
+        self._add_student_sheet_column()
+        self._record_timetable_migrations(
+            "0007_timetable_state_and_shared_source",
+            "0008_alter_foundertimetablesource_file",
+            "0009_foundertimetablesource_student_sheet_name",
+        )
+
+        self.assertEqual(reconcile_timetable_schema(self.schema_name), "already-applied")
+        self.assertEqual(reconcile_timetable_schema(self.schema_name), "already-applied")
+        source = FounderTimetableSource.objects.get(pk=1)
+        state = TenantTimetableState.objects.get(pk=1)
+        self.assertEqual(source.file.name, "system/timetables/production-source.xlsx")
+        self.assertEqual(source.student_sheet_name, "")
+        self.assertEqual(state.state["schedules"][0]["id"], "lesson-1")
+        self.assertEqual(state.revision, 12)
+
+    def test_unknown_extra_column_after_recorded_migrations_is_rejected(self):
+        self._create_tables("FounderTimetableSource", "TenantTimetableState")
+        self._add_student_sheet_column()
+        with connection.cursor() as cursor:
+            cursor.execute(
+                'ALTER TABLE "core_foundertimetablesource" '
+                "ADD COLUMN unknown_extra text"
+            )
+        self._record_timetable_migrations(
+            "0007_timetable_state_and_shared_source",
+            "0008_alter_foundertimetablesource_file",
+            "0009_foundertimetablesource_student_sheet_name",
+        )
+
+        with self.assertRaisesRegex(TimetableSchemaMismatch, "unexpected columns.*unknown_extra"):
+            reconcile_timetable_schema(self.schema_name)
+
+    def test_recorded_0009_without_its_physical_column_is_rejected(self):
+        self._create_tables("FounderTimetableSource", "TenantTimetableState")
+        self._record_timetable_migrations(
+            "0007_timetable_state_and_shared_source",
+            "0008_alter_foundertimetablesource_file",
+            "0009_foundertimetablesource_student_sheet_name",
+        )
+
+        with self.assertRaisesRegex(TimetableSchemaMismatch, "missing columns.*student_sheet_name"):
+            reconcile_timetable_schema(self.schema_name)
+
+    def test_recorded_later_migration_with_missing_predecessor_fails_closed(self):
+        self._create_tables("FounderTimetableSource", "TenantTimetableState")
+        self._add_student_sheet_column()
+        self._record_timetable_migrations(
+            "0007_timetable_state_and_shared_source",
+            "0008_alter_foundertimetablesource_file",
+            "0009_foundertimetablesource_student_sheet_name",
+        )
+        MigrationRecorder(connection).Migration.objects.filter(
+            app="core", name="0008_alter_foundertimetablesource_file",
+        ).delete()
+
+        with self.assertRaisesRegex(
+            TimetableSchemaMismatch,
+            "core.0008_alter_foundertimetablesource_file",
+        ):
+            reconcile_timetable_schema(self.schema_name)
 
     def test_two_tenant_schemas_keep_state_and_migration_history_isolated(self):
         other_schema = f"tt_other_{uuid.uuid4().hex[:16]}"

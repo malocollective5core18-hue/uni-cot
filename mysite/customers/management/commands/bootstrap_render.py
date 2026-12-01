@@ -2,7 +2,7 @@ import os
 
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from django.db import connection
 
 from customers.models import CRTenant, Domain
@@ -86,17 +86,11 @@ class Command(BaseCommand):
         if uses_path_tenant_routing():
             legacy_public_tenants = list(CRTenant.objects.filter(schema_name="public").order_by("id"))
             if legacy_public_tenants:
-                for legacy_public_tenant in legacy_public_tenants:
-                    self.stdout.write(
-                        self.style.WARNING(
-                            f"Deleting legacy public tenant id={legacy_public_tenant.id} name={legacy_public_tenant.name}."
-                        )
-                    )
-                    legacy_public_tenant.delete()
-                self.stdout.write(
-                    self.style.WARNING(
-                        f"Removed {len(legacy_public_tenants)} legacy public tenant record(s) for path-routing mode."
-                    )
+                tenant_ids = ", ".join(str(tenant.pk) for tenant in legacy_public_tenants)
+                raise CommandError(
+                    "Path-based tenant routing found legacy public tenant record(s) "
+                    f"with schema_name='public' (IDs: {tenant_ids}). No records were deleted; "
+                    "review and resolve these records explicitly before restarting."
                 )
             else:
                 self.stdout.write("No legacy public tenant record found for path-routing mode.")

@@ -15,14 +15,16 @@ services:
     # Run database initialization after the build. Recovery must precede every
     # migration; shared migrations create the public registry needed by bootstrap;
     # bootstrap repairs public setup and drains queued provisioning; the tenant
-    # migration pass updates all registered tenant schemas before serving traffic.
+    # migration pass updates registered tenant schemas, followed by a bounded
+    # provisioning pass. WebSockets are not enabled in the UI yet, so keep WSGI
+    # until realtime client/event delivery and load validation are complete.
     startCommand: >
       python manage.py reconcile_timetable_migrations &&
       python manage.py migrate_schemas --shared --noinput &&
       python manage.py bootstrap_render &&
       python manage.py migrate_schemas --tenant --noinput &&
-      (python manage.py process_provisioning_jobs --once &) &&
-      exec gunicorn --bind 0.0.0.0:$PORT --workers 1 --worker-class uvicorn.workers.UvicornWorker --timeout 120 --access-logfile - --error-logfile - mysite.asgi:application
+      python manage.py process_provisioning_jobs --once &&
+      exec gunicorn mysite.wsgi:application --bind 0.0.0.0:$PORT --workers 1 --timeout 300
     
     # Environment variables
     envVars:

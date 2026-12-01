@@ -1,6 +1,6 @@
 import logging
 
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 
 from customers.management.commands.provision_tenants import (
     _safe_error_text,
@@ -58,5 +58,5 @@ class Command(BaseCommand):
                 f"reset {retried} failed job(s)."
             )
         except Exception as error:
-            logger.error("Provisioning queue pass failed; web startup will continue: %s", _safe_error_text(error))
-            self.stderr.write("Provisioning queue pass failed; see logs. Web startup will continue.")
+            logger.error("Provisioning queue pass failed; command cannot complete: %s", _safe_error_text(error))
+            raise CommandError("Provisioning queue pass failed; see logs.") from error

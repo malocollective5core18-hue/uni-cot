@@ -69,43 +69,73 @@ python manage.py reconcile_timetable_migrations &&
 python manage.py migrate_schemas --shared --noinput &&
 python manage.py bootstrap_render &&
 python manage.py migrate_schemas --tenant --noinput &&
-(python manage.py process_provisioning_jobs --once &) &&
-exec gunicorn --bind 0.0.0.0:$PORT --workers 1 --worker-class uvicorn.workers.UvicornWorker --timeout 120 --access-logfile - --error-logfile - mysite.asgi:application
+python manage.py process_provisioning_jobs --once &&
+exec gunicorn mysite.wsgi:application --bind 0.0.0.0:$PORT --workers 1 --timeout 300
 ```
 
 The order matters: reconciliation inspects the public schema and currently
 registered tenant schemas before the shared migration can apply `core.0007`;
 shared migrations then create/update the public tenant registry; bootstrap
 performs the existing public setup and due-tenant provisioning; the explicit
-tenant migration pass updates registered tenant schemas; only then does Gunicorn
-start. `&&` stops startup on any failed synchronous step. The final bounded
-provisioning pass remains background work, as before.
+tenant migration pass updates registered tenant schemas; the bounded queue pass
+then runs before Gunicorn. A failed queue pass now returns a non-zero command
+status, while individual tenant job failures are recorded and do not block the
+web process. `&&` stops startup on any failed synchronous step.
+
+In path-routing mode, `bootstrap_render` stops with a diagnostic if it finds a
+legacy `CRTenant` row using `schema_name='public'`. It preserves that row and
+does not guess whether its related records are disposable; an operator must
+review any such record explicitly before startup can continue.
+
+The service currently remains WSGI. The ASGI application and Channels consumer
+exist, but the reviewed realtime report says client reconnect/catch-up and
+business-event publishing are incomplete; current browser updates use the
+tenant-scoped polling client. Do not change the production worker to ASGI until
+the realtime client and event path are complete and the documented load gates
+have been measured.
 
 
 ## Startup recovery and Supabase pooler
 
 `render.yaml` has no `preDeployCommand`: its configured Free service runs
-recovery, shared migrations, bootstrap, and tenant migrations in its start
-command. This ensures database work runs after the build, against the deployed
-database. It then launches `process_provisioning_jobs --once` in the background
-before Gunicorn. The request path provides an additional throttled recovery
-trigger for due queued/retryable jobs. The actual Render service may still have
-different commands until its Blueprint is synced or its dashboard settings are
-updated and verified.
+recovery, shared migrations, bootstrap, tenant migrations, and a bounded
+provisioning queue pass in its start command. This ensures database work runs
+after the build, against the deployed database. The request path provides an
+additional throttled recovery trigger for due queued/retryable jobs. The actual
+Render service may still have different commands until its Blueprint or
+dashboard settings are inspected and verified.
+
+### Existing Render service and Blueprint identity
+
+The service details supplied for the current incident identify the existing
+service as `uni-cot` in Frankfurt, while this repository Blueprint declares
+`uni-cot-web` in Oregon. The supplied service inspection also reports a WSGI
+start command. This workspace has no Render service connection, so it cannot
+verify whether the existing service is Blueprint-managed or dashboard-managed.
+Do not sync this Blueprint or change the resource name/region until the existing
+service ID is confirmed as the Blueprint resource. A sync under the wrong
+identity could create or alter a different service.
+
+Before a release, inspect the existing service `srv-d7fegvhkh4rs739nmjeg` in the
+Render Dashboard. If it is linked to a Blueprint, confirm the linked resource,
+repository, branch, and root `render.yaml` path before reviewing any proposed
+sync. If dashboard-managed, update only that existing service's commands after
+review. Keep its name and Frankfurt region unless the owner separately approves
+a service identity/region change.
 
 Render service settings can diverge from this file when the existing service is
 dashboard-managed or when a dashboard edit overrides the Blueprint. After this
 commit is approved for deployment:
 
-1. In Render, open the existing `uni-cot-web` service and check whether it is
+1. In Render, open the existing `uni-cot` service and check whether it is
    Blueprint-managed (the Dashboard marks linked resources and shows the
    associated Blueprint).
 2. If it is Blueprint-managed, open that Blueprint's Settings and verify its
    repository, `admin-controller-fix` branch, and root `render.yaml` path. Run a
    Manual Sync (or review the pending Auto Sync) and inspect the proposed change
-   for the existing `uni-cot-web` resource. Confirm the resulting build and start
+   for the existing service resource. Confirm the resulting build and start
    commands match the sequence above; do not create a second service or Blueprint.
-3. If it is not Blueprint-managed, open `uni-cot-web` → Settings and set the
+3. If it is not Blueprint-managed, open `uni-cot` → Settings and set the
    Build Command to `pip install -r requirements.txt && python manage.py
    collectstatic --noinput --clear`. Set its Start Command to the complete
    `&&`-chained sequence above. Save only after reviewing the exact values.

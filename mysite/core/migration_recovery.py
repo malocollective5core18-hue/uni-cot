@@ -252,10 +252,30 @@ def _validate_table(schema_name, model):
     return errors
 
 
-def _migration_state_models():
-    loader = MigrationLoader(None, load=True)
-    state = loader.project_state([MIGRATION])
-    return [state.apps.get_model("core", model_name) for model_name in TABLE_MODELS]
+def _migration_state_models(*, loader=None, applied_migrations=None):
+    """Return the timetable models at 0007 or the supplied applied state."""
+    loader = loader or MigrationLoader(None, load=True)
+    nodes = [MIGRATION] if applied_migrations is None else sorted(applied_migrations)
+    state = loader.project_state(nodes)
+    try:
+        return [state.apps.get_model("core", model_name) for model_name in TABLE_MODELS]
+    except LookupError as error:
+        raise TimetableSchemaMismatch(
+            f"The applied migration state no longer contains a required timetable model: {error}"
+        ) from error
+
+
+def _migration_plan(loader, node):
+    try:
+        return set(loader.graph.forwards_plan(node))
+    except KeyError as error:
+        raise TimetableSchemaMismatch(
+            f"Migration {node[0]}.{node[1]} is missing from the repository migration graph."
+        ) from error
+
+
+def _describe_migrations(nodes):
+    return ", ".join(f"{app}.{name}" for app, name in sorted(nodes))
 
 
 def reconcile_timetable_schema(schema_name):
@@ -271,15 +291,15 @@ def reconcile_timetable_schema(schema_name):
     connection.set_schema(schema_name, include_public=False)
     try:
         recorder = MigrationRecorder(connection)
-        models = _migration_state_models()
-        tables_present = {
-            model._meta.db_table: _table_exists(schema_name, model._meta.db_table)
-            for model in models
-        }
         has_migration_table = _schema_has_table(
             schema_name, recorder.Migration._meta.db_table,
         )
         if not has_migration_table:
+            historical_models = _migration_state_models()
+            tables_present = {
+                model._meta.db_table: _table_exists(schema_name, model._meta.db_table)
+                for model in historical_models
+            }
             if any(tables_present.values()):
                 raise TimetableSchemaMismatch(
                     f"Schema {schema_name!r} has timetable tables but no "
@@ -288,24 +308,49 @@ def reconcile_timetable_schema(schema_name):
             return "fresh"
 
         applied = recorder.applied_migrations()
+        loader = MigrationLoader(None, load=True)
+        historical_models = _migration_state_models(loader=loader)
+        tables_present = {
+            model._meta.db_table: _table_exists(schema_name, model._meta.db_table)
+            for model in historical_models
+        }
         migration_applied = MIGRATION in applied
-        previous_migration_applied = PREVIOUS_MIGRATION in applied
-
-        if migration_applied and not previous_migration_applied:
+        required_history = _migration_plan(loader, MIGRATION)
+        required_history.discard(MIGRATION)
+        later_applied = {
+            node for node in applied
+            if node != MIGRATION
+            and node in loader.graph.nodes
+            and MIGRATION in _migration_plan(loader, node)
+        }
+        if not migration_applied and later_applied:
             raise TimetableSchemaMismatch(
-                f"Schema {schema_name!r} records core.0007 without its "
-                "core.0006 predecessor; refusing to infer migration state."
+                f"Schema {schema_name!r} records later timetable migration(s) "
+                f"{_describe_migrations(later_applied)} without core.0007; "
+                "refusing to infer or reconstruct migration history."
             )
 
-        if not migration_applied and not previous_migration_applied:
-            if any(tables_present.values()):
+        missing_dependencies = required_history - applied
+        if migration_applied:
+            for node in later_applied:
+                missing_dependencies.update(_migration_plan(loader, node) - applied - {node})
+            if missing_dependencies:
                 raise TimetableSchemaMismatch(
-                    f"Schema {schema_name!r} has timetable tables without the "
-                    "core.0006 predecessor history; refusing to adopt them."
+                    f"Schema {schema_name!r} records timetable migrations without "
+                    f"their required predecessor history: {_describe_migrations(missing_dependencies)}."
                 )
-            return "not-ready"
-        if not migration_applied and not any(tables_present.values()):
-            return "fresh"
+            models = _migration_state_models(loader=loader, applied_migrations=applied)
+        else:
+            if missing_dependencies:
+                if any(tables_present.values()):
+                    raise TimetableSchemaMismatch(
+                        f"Schema {schema_name!r} has timetable tables without the "
+                        f"required predecessor migration history: {_describe_migrations(missing_dependencies)}."
+                    )
+                return "not-ready"
+            if not any(tables_present.values()):
+                return "fresh"
+            models = historical_models
 
         mismatches = [
             error

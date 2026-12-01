@@ -5,8 +5,8 @@ from importlib import import_module
 from unittest.mock import Mock, call, patch
 
 from django.apps import apps
-from django.core.management import call_command
-from django.test import RequestFactory, TestCase
+from django.core.management import call_command, CommandError
+from django.test import RequestFactory, SimpleTestCase, TestCase
 from django_tenants.models import TenantMixin
 from django.utils import timezone
 from django.test.utils import CaptureQueriesContext
@@ -24,6 +24,35 @@ from customers.models import (
 from mysite.tenant_middleware import TenantMiddleware
 from mysite.tests.helpers import CacheIsolationMixin
 from service.models import OwnerUser
+
+
+class ProvisioningStartupCommandTests(SimpleTestCase):
+    @patch(
+        "customers.management.commands.process_provisioning_jobs.recover_stale_jobs",
+        side_effect=RuntimeError("queue unavailable"),
+    )
+    def test_queue_infrastructure_failure_returns_nonzero_command_status(self, mocked_recover):
+        with self.assertRaisesRegex(CommandError, "Provisioning queue pass failed"):
+            call_command("process_provisioning_jobs", "--once")
+
+
+class BootstrapSafetyTests(SimpleTestCase):
+    @patch.dict("os.environ", {"DJANGO_TENANT_ROUTING_MODE": "path"}, clear=False)
+    @patch("customers.management.commands.bootstrap_render.Command.debug_tenant_records")
+    @patch("customers.management.commands.bootstrap_render.Command.ensure_public_owner_user_columns")
+    @patch("customers.management.commands.bootstrap_render.CRTenant.objects.filter")
+    def test_path_bootstrap_fails_closed_without_deleting_legacy_public_row(
+        self, mocked_filter, mocked_owner_columns, mocked_debug
+    ):
+        legacy_tenant = SimpleNamespace(pk=123, delete=Mock())
+        mocked_filter.return_value.order_by.return_value = [legacy_tenant]
+
+        with self.assertRaisesRegex(CommandError, "No records were deleted"):
+            call_command("bootstrap_render")
+
+        legacy_tenant.delete.assert_not_called()
+        mocked_owner_columns.assert_called_once()
+        mocked_debug.assert_called_once()
 
 
 class PathTenantProvisioningTests(CacheIsolationMixin, TestCase):
@@ -54,6 +83,27 @@ class PathTenantProvisioningTests(CacheIsolationMixin, TestCase):
         mocked_call_command.assert_called_once_with(
             "provision_tenants", "--drain", verbosity=1
         )
+
+    @patch.dict("os.environ", {"DJANGO_TENANT_ROUTING_MODE": "path"}, clear=False)
+    @patch("customers.management.commands.bootstrap_render.Command.ensure_public_owner_user_columns")
+    @patch("customers.management.commands.bootstrap_render.Command.debug_tenant_records")
+    def test_render_bootstrap_refuses_to_delete_legacy_public_tenant_records(
+        self, mocked_debug, mocked_owner_columns
+    ):
+        tenant = CRTenant.objects.create(
+            name="Legacy public tenant",
+            schema_name="public",
+            subdomain="legacy-public",
+            tenant_key="legacypublickey00001",
+        )
+
+        with self.assertRaisesRegex(CommandError, "No records were deleted"):
+            call_command("bootstrap_render")
+
+        tenant.refresh_from_db()
+        self.assertEqual(tenant.name, "Legacy public tenant")
+        mocked_debug.assert_called_once()
+        mocked_owner_columns.assert_called_once()
 
     @patch.dict("os.environ", {"DJANGO_TENANT_ROUTING_MODE": "path"}, clear=False)
     @patch("customers.models._generate_unique_tenant_key", side_effect=["A" * 20, "B" * 20])
