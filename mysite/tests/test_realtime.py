@@ -18,7 +18,6 @@ from mysite.realtime import (
     CLOSE_FORBIDDEN,
     CLOSE_LIMIT_REACHED,
     CLOSE_TENANT_NOT_READY,
-    CLOSE_UNAUTHENTICATED,
     channel_group_name,
     invalidate_resource_family,
     publish_changed,
@@ -131,11 +130,32 @@ class RealtimeWebSocketTests(TransactionTestCase):
 
         async_to_sync(scenario)()
 
-    def test_rejects_anonymous_forged_and_unready_tenants(self):
+    def test_anonymous_receives_only_public_events_and_forged_tenants_are_rejected(self):
         async def scenario():
             anonymous, connected, code = await self._connect(self._path())
-            self.assertFalse(connected)
-            self.assertEqual(code, CLOSE_UNAUTHENTICATED)
+            self.assertTrue(connected)
+            await get_channel_layer().group_send(
+                channel_group_name(self.tenant.tenant_key, 'members'),
+                {'type': 'realtime.changed', 'v': 1, 'resource': 'members', 'version': 5},
+            )
+            self.assertTrue(await anonymous.receive_nothing(timeout=0.1))
+            await get_channel_layer().group_send(
+                channel_group_name(self.tenant.tenant_key, 'signup-setting'),
+                {'type': 'realtime.changed', 'v': 1, 'resource': 'signup-setting', 'version': 6},
+            )
+            self.assertEqual(
+                await anonymous.receive_json_from(),
+                {'v': 1, 'type': 'changed', 'resource': 'signup-setting', 'version': 6},
+            )
+            await get_channel_layer().group_send(
+                channel_group_name(self.tenant.tenant_key, 'countdown-cards'),
+                {'type': 'realtime.changed', 'v': 1, 'resource': 'countdown-cards', 'version': 7},
+            )
+            self.assertEqual(
+                await anonymous.receive_json_from(),
+                {'v': 1, 'type': 'changed', 'resource': 'countdown-cards', 'version': 7},
+            )
+            await anonymous.disconnect()
 
             forged, connected, code = await self._connect(
                 f'/t/{self.tenant.subdomain}/{self.tenant.id}/wrongwrongwrongwrong12/ws/realtime/', self._cookie()

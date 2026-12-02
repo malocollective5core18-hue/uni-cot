@@ -1700,7 +1700,7 @@ window.UniCotTimetable = (() => {
           showToast(`${label} examination timetable download started.`);
           if (downloadStatus) {
             downloadStatus.dataset.state = 'success';
-            downloadStatus.textContent = `${label} timetable for ${state.cohort} is downloading.`;
+            downloadStatus.textContent = `${label} PDF for ${state.cohort} is ready. The browser download has started; check your Downloads if you do not see it.`;
           }
         } catch (error) {
           const errorId = error.errorId || clientRequestId;

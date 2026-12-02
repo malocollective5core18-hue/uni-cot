@@ -24,9 +24,10 @@ logger = logging.getLogger(__name__)
 
 OWNER_RESOURCES = (
     'members', 'groups', 'posts', 'properties', 'table-records',
-    'slider-images', 'countdown-cards',
+    'slider-images', 'countdown-cards', 'signup-setting',
 )
-MEMBER_RESOURCES = ('posts', 'properties', 'slider-images', 'countdown-cards')
+MEMBER_RESOURCES = ('posts', 'properties', 'slider-images', 'countdown-cards', 'signup-setting')
+PUBLIC_RESOURCES = ('countdown-cards', 'signup-setting')
 RESOURCE_FAMILIES = {
     'members': 'users',
     'groups': 'groups',
@@ -35,6 +36,7 @@ RESOURCE_FAMILIES = {
     'table-records': 'external_tables',
     'slider-images': 'slider_images',
     'countdown-cards': 'countdown_cards',
+    'signup-setting': 'signup_setting',
 }
 
 CLOSE_UNAUTHENTICATED = 4401
@@ -275,6 +277,15 @@ class RealtimeConsumer(AsyncJsonWebsocketConsumer):
         tenant, identity, failure = await database_sync_to_async(validate_realtime_access)(
             kwargs.get('tenant_slug'), kwargs.get('tenant_id'), kwargs.get('tenant_key'), self.scope['session']
         )
+        self.public_access = False
+        client_address = (self.scope.get('client') or ('unknown',))[0]
+        if failure == 'unauthenticated':
+            tenant, failure = await database_sync_to_async(resolve_ready_path_tenant)(
+                kwargs.get('tenant_slug'), kwargs.get('tenant_id'), kwargs.get('tenant_key')
+            )
+            if not failure and tenant is not None:
+                self.public_access = True
+                identity = ('public', tenant.id, client_address)
         if failure:
             await self.close(code={
                 'unauthenticated': CLOSE_UNAUTHENTICATED,
@@ -283,7 +294,6 @@ class RealtimeConsumer(AsyncJsonWebsocketConsumer):
             }.get(failure, CLOSE_FORBIDDEN))
             return
 
-        client_address = (self.scope.get('client') or ('unknown',))[0]
         self.reservation = await _async_sync(reserve_connection, identity, client_address)
         if not self.reservation:
             await self.close(code=CLOSE_LIMIT_REACHED)
@@ -291,12 +301,14 @@ class RealtimeConsumer(AsyncJsonWebsocketConsumer):
 
         self.tenant_path = (kwargs['tenant_slug'], kwargs['tenant_id'], kwargs['tenant_key'])
         self.identity = identity
-        self.resources = OWNER_RESOURCES if identity[0] == 'owner' else MEMBER_RESOURCES
+        self.resources = PUBLIC_RESOURCES if self.public_access else (OWNER_RESOURCES if identity[0] == 'owner' else MEMBER_RESOURCES)
+        self.client_address = client_address
         self.groups = [channel_group_name(tenant.tenant_key, resource) for resource in self.resources]
         for group in self.groups:
             await self.channel_layer.group_add(group, self.channel_name)
         self.last_activity = monotonic()
         self.last_access_check = self.last_activity
+        self.tenant_id = tenant.id
         await self.accept()
         self.idle_task = asyncio.create_task(self._idle_watch())
 
@@ -316,10 +328,14 @@ class RealtimeConsumer(AsyncJsonWebsocketConsumer):
             return
         self.last_activity = monotonic()
         if self.last_activity - self.last_access_check >= settings.REALTIME_ACCESS_CACHE_SECONDS:
-            tenant, identity, failure = await database_sync_to_async(validate_realtime_access_for_session)(
-                *self.tenant_path, self.scope['session'].session_key
-            )
-            if failure or identity != self.identity:
+            if self.public_access:
+                tenant, failure = await database_sync_to_async(resolve_ready_path_tenant)(*self.tenant_path)
+                identity = ('public', tenant.id, self.client_address) if tenant else None
+            else:
+                tenant, identity, failure = await database_sync_to_async(validate_realtime_access_for_session)(
+                    *self.tenant_path, self.scope['session'].session_key
+                )
+            if failure or not tenant or identity != self.identity or tenant.id != self.tenant_id:
                 await self.close(code=CLOSE_FORBIDDEN)
                 return
             self.last_access_check = self.last_activity

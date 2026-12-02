@@ -2714,6 +2714,7 @@ def api_users(request, *args, **kwargs):
                         if target_group:
                             _assign_user_to_group(request, existing_email_user, target_group)
                         _invalidate_api_cache(request, 'users', 'groups')
+                        _publish_tenant_resource(request, 'members')
                         return JsonResponse(
                             {'success': True, 'message': 'User updated (duplicate email used)', 'data': _serialize_user(existing_email_user)},
                             status=200,
@@ -2733,6 +2734,7 @@ def api_users(request, *args, **kwargs):
                 if target_group:
                     _assign_user_to_group(request, user, target_group)
             _invalidate_api_cache(request, 'users', 'groups')
+            _publish_tenant_resource(request, 'members')
             return JsonResponse({
                 'success': True,
                 'message': 'User created successfully',
@@ -3662,6 +3664,7 @@ def api_signup_setting(request, *args, **kwargs):
                 setting.setting_value = setting_value
                 setting.save()
             _invalidate_api_cache(request, 'signup_setting', 'system_settings')
+            _publish_tenant_resource(request, 'signup-setting')
             return JsonResponse({
                 'success': True,
                 'message': 'Signup setting updated successfully',
@@ -4314,6 +4317,7 @@ def api_external_table_signup(request, *args, **kwargs):
             record = ExternalTableRecord.objects.create(table=table, data=record_data)
             _increment_external_table_record_count(table)
         _invalidate_api_cache(request, 'external_tables', f'external_table_records:{table.id}')
+        _publish_tenant_resource(request, 'table-records')
         return JsonResponse({
             'success': True,
             'message': 'Application submitted successfully',

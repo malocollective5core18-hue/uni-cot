@@ -7,6 +7,7 @@
   <title>Academic Timetable</title>
   <script src="{% static 'vendor/xlsx.full.min.js' %}"></script>
   <script src="{% static 'js/tenant-live.js' %}" defer></script>
+  <script src="{% static 'js/tenant-live-socket.js' %}" defer></script>
   <script src="{% static 'js/public-timetable-demo.js' %}" defer></script>
   {% include "timetable/_styles.html" %}
   {% if not integrated_timetable %}<style>@page{size:A4 landscape;margin:0}</style>{% endif %}

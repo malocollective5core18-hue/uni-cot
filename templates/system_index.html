@@ -7,6 +7,7 @@
 <title>RING-0 | Time Progress</title>
 <script src="{% static 'js/tenant-sync.js' %}" defer></script>
 <script src="{% static 'js/tenant-live.js' %}" defer></script>
+<script src="{% static 'js/tenant-live-socket.js' %}" defer></script>
 <script src="{% static 'vendor/xlsx.full.min.js' %}" defer></script>
 <script src="{% static 'js/public-timetable-demo.js' %}" defer></script>
 {% include "timetable/_styles.html" %}
@@ -13865,18 +13866,12 @@ async function initializePage() {
 }
 
 let clockUpdateTimer = null;
-let signupVisibilityTimer = null;
 let expiredImagesTimer = null;
 
 function stopLightweightTimers() {
   if (clockUpdateTimer) {
     clearInterval(clockUpdateTimer);
     clockUpdateTimer = null;
-  }
-
-  if (signupVisibilityTimer) {
-    clearInterval(signupVisibilityTimer);
-    signupVisibilityTimer = null;
   }
 
   if (expiredImagesTimer) {
@@ -13951,12 +13946,6 @@ function startLightweightTimers() {
       update();
     }
   }, 1000);
-
-  signupVisibilityTimer = setInterval(() => {
-    if (!document.hidden) {
-      checkSignupButtonVisibility();
-    }
-  }, 5000);
 
   expiredImagesTimer = setInterval(() => {
     if (document.hidden) {
@@ -14492,9 +14481,23 @@ function startCountdownCardsAutoRefresh() {
   if (autoRefreshTimers.countdownCards || !window.TenantLive) return;
   window.TenantLive.register({
     resource: 'countdown-cards', url: `${API_BASE_URL}/countdown-cards/`,
+    minMs: 30000,
     isActive: () => !isAdminDashboardActive() || isSectionVisible('cardsManagementSection'),
     isEditing: () => isSectionVisible('cardsManagementSection'),
-    onData: () => { if (typeof renderActiveCards === 'function') void renderActiveCards(); },
+    onData: result => {
+      if (!result?.success || !Array.isArray(result.data)) return;
+      const nextPosts = dedupeById(result.data.map(card => ({
+        id: card.id, title: card.title, description: card.description,
+        fileUrl: card.file_url, start: card.start_time, end: card.end_time,
+        status: card.status, createdAt: card.created_at, createdBy: card.created_by
+      })));
+      if (JSON.stringify(nextPosts) === JSON.stringify(allPosts)) return;
+      allPosts = nextPosts;
+      renderPublicCardsState();
+      if (typeof renderActiveCards === 'function') renderActiveCards();
+      if (typeof renderCancelledCards === 'function') renderCancelledCards();
+      update();
+    },
     onError: error => { if (error.type === 'updated') showTemporaryMessage('Updated — refresh will run when ready.', 'info'); else console.warn('[TenantLive] countdown cards', error); }
   });
   autoRefreshTimers.countdownCards = true;
@@ -14628,6 +14631,18 @@ function startSystemTenantLive() {
     isEditing: systemEditorActive,
     onData: result => { if (OWNER_ADMIN_AUTHENTICATED_ON_LOAD && result.success && typeof loadUserData === 'function') void loadUserData({ silent: true }).then(() => populateUserTable && populateUserTable()); },
     onError: error => { if (error.type === 'updated') showTemporaryMessage('Updated — refresh will run when ready.', 'info'); else console.warn('[TenantLive] members', error); }
+  });
+  window.TenantLive.register({
+    resource: 'signup-setting', url: `${API_BASE_URL}/signup-setting/`, minMs: 5000,
+    isActive: () => true,
+    onData: result => {
+      if (!result?.success || typeof result.data?.signup_allowed !== 'boolean') return;
+      signupEnabledState = result.data.signup_allowed;
+      updateMemberButtonVisibility(signupEnabledState);
+      const registrationSwitch = document.getElementById('registrationSwitch');
+      if (registrationSwitch && document.activeElement !== registrationSwitch) registrationSwitch.checked = signupEnabledState;
+    },
+    onError: error => console.warn('[TenantLive] signup setting', error)
   });
 }
 

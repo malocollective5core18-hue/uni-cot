@@ -1721,6 +1721,18 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
         self.assertIn('escapeHtml(course.cohort)', owner_dashboard)
         self.assertIn('All listed modules will be published.', owner_dashboard)
         self.assertIn('Course name, module code or module name', owner_dashboard)
+        self.assertIn('function filterOwnerCourseResults(query)', owner_dashboard)
+        self.assertIn('visibleCourseCatalogueData[Number(button.dataset.courseIndex)]', owner_dashboard)
+        self.assertIn('id="ownerCourseSearchProgress"', owner_dashboard)
+        self.assertIn('@keyframes owner-course-search-spin', owner_dashboard)
+        self.assertIn('url.searchParams.delete("q")', owner_dashboard)
+        self.assertIn('filterOwnerCourseResults(query);', owner_dashboard)
+        self.assertNotIn('loadOwnerCourseCatalogue(query, false)', owner_dashboard)
+
+    def test_exam_pdf_success_status_says_download_started_not_still_downloading(self):
+        timetable_script = (settings.BASE_DIR / 'templates' / 'timetable/_scripts.html').read_text()
+        self.assertIn('The browser download has started; check your Downloads', timetable_script)
+        self.assertNotIn('is downloading.', timetable_script)
 
     def test_course_catalogue_uses_local_spreadsheet_reader_and_reports_load_errors(self):
         templates = settings.BASE_DIR / 'templates'
@@ -2191,6 +2203,7 @@ function showTemporaryMessage() {}
         for template_name in ("system_index.html", "groups.html", "external_tables.html", "properties.html"):
             source = (settings.BASE_DIR / "templates" / template_name).read_text()
             self.assertIn("js/tenant-live.js", source)
+            self.assertIn("js/tenant-live-socket.js", source)
 
     def test_tenant_pages_register_only_recursive_live_resources(self):
         system = (settings.BASE_DIR / "templates" / "system_index.html").read_text()
@@ -2203,6 +2216,11 @@ function showTemporaryMessage() {}
         self.assertIn("resource: 'groups'", groups)
         self.assertIn("resource: 'table-records'", external)
         self.assertIn("resource: 'properties'", properties)
+        self.assertIn("resource: 'signup-setting'", system)
+        self.assertIn("js/tenant-live-socket.js", system)
+        socket_source = (settings.BASE_DIR / "static" / "js" / "tenant-live-socket.js").read_text()
+        self.assertIn("new WebSocket(scheme + '//' + window.location.host + path)", socket_source)
+        self.assertIn("window.TenantLive.refreshNow(message.resource)", socket_source)
         self.assertNotIn("setInterval", external[external.index("function startExternalTablesRefreshTimer"):external.index("function renderTablesList")])
         self.assertNotIn("setInterval", properties[properties.index("function startAdminUpdatesPolling"):properties.index("function stopAdminUpdatesPolling")])
 
@@ -2785,13 +2803,16 @@ class SignupSettingDuplicateSelectionTests(SimpleTestCase):
 
         with query_context, patch.object(
             views, '_scope_system_settings_queryset', return_value=queryset,
-        ), patch.object(views, '_invalidate_api_cache'):
+        ), patch.object(views, '_invalidate_api_cache'), patch.object(
+            views, '_publish_tenant_resource',
+        ) as publish:
             response = views.api_signup_setting(request)
 
         self.assertEqual(queries, [])
         self.assertEqual(response.status_code, 200)
         self.assertEqual(json.loads(response.content)['data']['signup_allowed'], True)
         self.assertEqual(setting.setting_value, 'true')
+        publish.assert_called_once_with(request, 'signup-setting')
         setting.save.assert_called_once_with()
         queryset.filter.return_value.order_by.assert_called_once_with('-updated_at', '-pk')
 
@@ -2868,6 +2889,7 @@ class ExternalTableRecordRegistrationTests(CacheIsolationMixin, TestCase):
             patch("core.views._rate_limit", return_value=False),
             patch("core.views._scope_external_tables_queryset", return_value=ExternalTable.objects.all()),
             patch("core.views._scope_users_queryset", return_value=User.objects.all()),
+            patch("core.views._publish_tenant_resource") as publish,
             # django-tenants emits six schema switches; transaction.atomic()
             # emits a savepoint/release pair in TestCase, alongside five
             # bounded business queries.
@@ -2876,10 +2898,40 @@ class ExternalTableRecordRegistrationTests(CacheIsolationMixin, TestCase):
             response = views.api_external_table_signup(request)
 
         self.assertEqual(response.status_code, 201)
+        publish.assert_called_once_with(request, 'table-records')
         self.assertEqual(
             ExternalTableRecord.objects.get(table=table).data["course"],
             "Computer Science",
         )
+
+    def test_user_creation_publishes_member_change_with_no_extra_queries(self):
+        request = RequestFactory().post(
+            '/t/example/7/ABCDEFGHIJKLMNOPQRST/api/users/',
+            data=json.dumps({'full_name': 'Realtime Member', 'registration_number': 'REALTIME-001'}),
+            content_type='application/json',
+        )
+        request.tenant = SimpleNamespace(schema_name='tenant_example', tenant_key='ABCDEFGHIJKLMNOPQRST')
+        user = SimpleNamespace(
+            id=31, full_name='Realtime Member', registration_number='REALTIME-001',
+            email='', phone='', status='active', role='member', group_name='',
+            case_info='', is_verified=False, created_at=None, custom_fields={},
+        )
+        query = Mock()
+        query.first.return_value = None
+        query.exclude.return_value.first.return_value = None
+        scoped_users = Mock()
+        scoped_users.filter.return_value = query
+        with patch('core.views._ensure_owner_system_access', return_value=None), patch(
+            'core.views._get_product_owner_id', return_value=5,
+        ), patch('core.views._scope_users_queryset', return_value=scoped_users), patch(
+            'core.views.User.objects.create', return_value=user,
+        ), patch('core.views._invalidate_api_cache'), patch(
+            'core.views._publish_tenant_resource',
+        ) as publish, self.assertNumQueries(2):
+            response = views.api_users(request)
+
+        self.assertEqual(response.status_code, 201)
+        publish.assert_called_once_with(request, 'members')
 
     def test_registration_number_is_unique_within_a_table(self):
         table = ExternalTable.objects.create(table_name="registration_constraint")
