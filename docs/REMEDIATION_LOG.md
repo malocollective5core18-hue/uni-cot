@@ -1352,3 +1352,11 @@
 - Files touched: `templates/system_index.html`, `templates/timetable/_scripts.html`, `mysite/core/tests.py`, `docs/REMEDIATION_LOG.md`.
 - Before/after evidence: Before, both navigation functions referenced an undeclared outer-scope identifier. After, they contain no `CAN_MANAGE` identifier and use the timetable module getter. Four focused navigation/accessibility tests pass, including execution of both actual JavaScript functions under public, owner, and platform-admin scenarios. Full repository checks and push status are recorded in the task report.
 - Remaining risk: The current backend intentionally denies owner timetable state editing (`owner_check` and PUT require platform administrator authentication). Authenticated owners can pass the owner login gate but will receive the backend's permission diagnostic; changing that server policy is outside this navigation fix and would require a separately authorized access-control change. No production deployment or live browser was performed.
+
+## Verify examination migration history in recovery tests (2026-12-02)
+
+- Finding: This feature branch already includes the examination type migration and matching model state from commit `940426f`, but lacked a regression test for the recovery path that reconstructs state from applied migrations.
+- Change: Added a `MigrationLoader` regression test that verifies the exams.0003 -> exams.0002 history and reconstructs both timetable and exam state from an applied-node set. No migration or model change was needed on this branch.
+- Files touched: `mysite/core/tests.py`, `docs/REMEDIATION_LOG.md`.
+- Before/after evidence: The migration file's blob matches the restored file on `admin-controller-fix`. The recovery graph test passes 3/3. PostgreSQL-backed migration execution remains blocked because PostgreSQL is unavailable in this environment.
+- Remaining risk: Live database history and migration execution still need PostgreSQL verification; this branch push does not confirm Render startup.

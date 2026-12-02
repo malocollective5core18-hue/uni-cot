@@ -836,6 +836,37 @@ class OwnerCourseCatalogueEndpointFailureTests(SimpleTestCase):
 
 
 class MigrationRecoveryStateTests(SimpleTestCase):
+    def test_recovery_loads_applied_exam_field_migration_history(self):
+        loader = MigrationLoader(None, load=True)
+        exam_migration = (
+            'exams', '0003_alter_founderexamtimetablesource_type',
+        )
+        self.assertIn(exam_migration, loader.graph.nodes)
+        self.assertIn(
+            ('exams', '0002_alter_founderexamtimetablesource_file'),
+            loader.graph.forwards_plan(exam_migration),
+        )
+
+        # Recovery reconstructs state from the migrations recorded in each schema.
+        # Include the existing timetable history plus the applied public exam source
+        # history to exercise that exact loader path without a database connection.
+        applied_history = set(loader.graph.forwards_plan(TIMETABLE_MIGRATION))
+        applied_history.update(loader.graph.forwards_plan(exam_migration))
+        timetable_models = _migration_state_models(
+            loader=loader,
+            applied_migrations=applied_history,
+        )
+        exam_model = loader.project_state(sorted(applied_history)).apps.get_model(
+            'exams', 'FounderExamTimetableSource',
+        )
+        exam_type = exam_model._meta.get_field('type')
+        self.assertEqual(exam_type.max_length, 20)
+        self.assertIn(('supplementary', 'Supplementary'), exam_type.choices)
+        self.assertEqual(
+            {model.__name__ for model in timetable_models},
+            {'FounderTimetableSource', 'TenantTimetableState'},
+        )
+
     def test_migration_recorder_mapping_is_normalized_to_applied_nodes(self):
         applied = {
             ('core', '0007_timetable_state_and_shared_source'): object(),
