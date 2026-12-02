@@ -5138,8 +5138,10 @@ footer img:hover {
 
 <button type="button" class="timetable-shortcut" aria-label="Open timetable" onclick="openTimetableShortcut()">📅 Timetable</button>
 <style>
-.timetable-shortcut{--system-header-height:72px;position:sticky;top:calc(var(--system-header-height) + 8px);z-index:900;display:inline-flex;align-items:center;gap:5px;width:max-content;max-width:calc(100vw - 24px);margin:8px 0 4px 12px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:999px;background:#fff;color:#164e63;text-decoration:none;font-size:11px;font-weight:650;line-height:1.2;white-space:nowrap;box-shadow:0 2px 8px rgba(15,23,42,.18)}
+.timetable-shortcut{--system-header-height:72px;position:sticky;top:calc(var(--system-header-height) + 8px);z-index:1001;display:inline-flex;align-items:center;gap:5px;width:max-content;max-width:calc(100vw - 24px);margin:8px 0 4px 12px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:999px;background:#fff;color:#164e63;text-decoration:none;font-size:11px;font-weight:650;line-height:1.2;white-space:nowrap;box-shadow:0 2px 8px rgba(15,23,42,.18);cursor:pointer;pointer-events:auto}
 @media(max-width:600px){.timetable-shortcut{--system-header-height:64px;margin-left:8px;padding:7px 9px}}
+.timetable-admin-card{color:inherit;text-decoration:none}
+.timetable-shortcut:focus-visible,.timetable-admin-card:focus-visible{outline:3px solid #93c5fd;outline-offset:3px}
 </style>
 <style>
 #timetableDashboardSection[hidden]{display:none!important}
@@ -5339,11 +5341,11 @@ body.timetable-print-active>#timetableDashboardSection{display:flex!important;fl
       </div>
       {% endif %}
       <div class="admin-dashboard-grid">
-        <div class="admin-dashboard-card menu-card" onclick="openScheduleManagement()">
+        <a class="admin-dashboard-card menu-card timetable-admin-card" href="#timetable" aria-label="Open Schedule and Venue Management" onclick="event.preventDefault(); openScheduleManagement()">
           <div class="menu-card-icon">📅</div>
           <h3>Schedule and Venue Management</h3>
           <p>Manage lessons, attendance status, room changes, and venue availability</p>
-        </div>
+        </a>
         <!-- Card 1: Cards Management -->
         <div class="admin-dashboard-card menu-card" onclick="openCardManagement()">
           <div class="menu-card-icon">📋</div>

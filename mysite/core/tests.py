@@ -1852,6 +1852,28 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
         self.assertIn("title.textContent = 'Loading timetable'", timetable_script)
         self.assertIn("Unable to load the timetable. Use Retry to try again.", timetable_script)
 
+    def test_timetable_shortcut_and_admin_schedule_card_are_hit_testable_and_keyboard_accessible(self):
+        source = (settings.BASE_DIR / 'templates' / 'system_index.html').read_text()
+        shortcut = source[source.index('class="timetable-shortcut"'):source.index('<!-- Image Slider Container -->')]
+        self.assertIn('onclick="openTimetableShortcut()"', shortcut)
+        self.assertIn('z-index:1001;', shortcut)
+        self.assertIn('cursor:pointer;pointer-events:auto', shortcut)
+        slider_start = source.index('.image-slider-container {')
+        slider_end = source.index('.image-slider-container.open', slider_start)
+        slider_styles = source[slider_start:slider_end]
+        slider_z = int(re.search(r'z-index:\s*(\d+)', slider_styles).group(1))
+        shortcut_z = int(re.search(r'z-index:(\d+)', shortcut).group(1))
+        self.assertGreater(shortcut_z, slider_z)
+
+        card_start = source.index('<a class="admin-dashboard-card menu-card timetable-admin-card"')
+        card_end = source.index('</a>', card_start) + len('</a>')
+        card = source[card_start:card_end]
+        self.assertIn('href="#timetable"', card)
+        self.assertIn('aria-label="Open Schedule and Venue Management"', card)
+        self.assertIn('onclick="event.preventDefault(); openScheduleManagement()"', card)
+        self.assertIn("ensureOwnerAdminSectionAccess('Schedule and Venue Management')", source)
+        self.assertIn('.timetable-shortcut:focus-visible,.timetable-admin-card:focus-visible', source)
+
     def test_dashboard_timetable_areas_explain_missing_source_and_cohort(self):
         source = (settings.BASE_DIR / 'templates' / 'admin_only' / 'founder_SAAS_system_control.html').read_text()
         owner = (settings.BASE_DIR / 'templates' / 'owner_dashboard.html').read_text()
