@@ -20,6 +20,8 @@ from .models import FounderExamTimetableSource
 from .services import (
     ExamCohortAmbiguous,
     ExamCohortNotFound,
+    ExamCourseAmbiguous,
+    ExamCourseNotFound,
     ExamGrid,
     ExamGridCell,
     ExamGridDay,
@@ -29,7 +31,9 @@ from .services import (
     exam_sources_metadata,
     extract_exam_timetable,
     inspect_exam_workbook,
+    match_exam_timetable_courses,
     normalize_cohort,
+    _cohort_identity,
 )
 
 
@@ -318,6 +322,8 @@ def _safe_download_name(cohort, exam_type, version):
 
 @require_http_methods(['GET'])
 def api_tenant_exam_timetable_pdf(request, exam_type):
+    request_started = monotonic_time.perf_counter()
+    timings = {}
     error_id = _new_exam_error_id()
     if exam_type not in EXAM_TYPES:
         return _exam_error_response('Unknown examination timetable type.', 'EXAM_SOURCE_TYPE_UNKNOWN', 'request_validation', 404, error_id=error_id)
@@ -327,8 +333,10 @@ def api_tenant_exam_timetable_pdf(request, exam_type):
         return _exam_error_response('A tenant timetable is required.', 'EXAM_TENANT_REQUIRED', 'tenant_resolution', 400, error_id=error_id)
 
     try:
+        state_started = monotonic_time.perf_counter()
         with schema_context(schema_name):
             tenant_state = TenantTimetableState.objects.filter(pk=1).values('state').first()
+        timings['tenant_state_lookup_ms'] = round((monotonic_time.perf_counter() - state_started) * 1000, 2)
         state = tenant_state.get('state') if tenant_state else None
         cohort = state.get('cohort') if isinstance(state, dict) else None
         if not isinstance(cohort, str) or not normalize_cohort(cohort):
@@ -346,28 +354,79 @@ def api_tenant_exam_timetable_pdf(request, exam_type):
                 logger.exception('Could not read examination source error_id=%s type=%s version=%s', error_id, exam_type, version)
                 return _exam_error_response('The examination timetable file is unavailable.', 'EXAM_SOURCE_READ_FAILED', 'storage_read', 503, error_id=error_id)
 
+        catalogue_started = monotonic_time.perf_counter()
+        try:
+            from core.views import _read_owner_course_catalogue
+            catalogue_source, catalogue_index = _read_owner_course_catalogue(request)
+        except Exception:
+            logger.exception(
+                'Could not load authoritative class timetable catalogue error_id=%s tenant_schema=%s',
+                error_id, schema_name,
+            )
+            return _exam_error_response(
+                'The class timetable catalogue could not be loaded. Retry shortly or contact support.',
+                'EXAM_CLASS_CATALOGUE_UNAVAILABLE', 'class_catalogue_lookup', 503,
+                error_id=error_id,
+            )
+        timings['class_catalogue_lookup_ms'] = round((monotonic_time.perf_counter() - catalogue_started) * 1000, 2)
+        if not catalogue_source or not isinstance(catalogue_index, dict):
+            return _exam_error_response(
+                'Configure and save the tenant class timetable before downloading examination timetables.',
+                'EXAM_CLASS_TIMETABLE_REQUIRED', 'class_catalogue_lookup', 400,
+                error_id=error_id,
+            )
+        catalogue_courses = [
+            item for item in catalogue_index.get('courses', [])
+            if isinstance(item, dict) and _cohort_identity(item.get('cohort')) == _cohort_identity(cohort)
+        ]
+        if not catalogue_courses:
+            return _exam_error_response(
+                f'The saved cohort {cohort} has no courses in the class timetable catalogue.',
+                'EXAM_COHORT_NOT_IN_CLASS_CATALOGUE', 'class_catalogue_lookup', 422,
+                error_id=error_id,
+            )
+
         if len(workbook_bytes) > MAX_UPLOAD_BYTES:
             return _exam_error_response('The examination timetable file is too large to process.', 'EXAM_SOURCE_TOO_LARGE', 'storage_read', 422, error_id=error_id)
-        cache_key = f'exam-pdf:{exam_type}:{version}:{normalize_cohort(cohort)}'
+        catalogue_version = catalogue_source.get('version', 0)
+        cache_key = (
+            f'exam-pdf:{schema_name}:{exam_type}:{version}:'
+            f'{catalogue_version}:{_cohort_identity(cohort)}'
+        )
+        cache_started = monotonic_time.perf_counter()
         try:
             cached_pdf = cache.get(cache_key)
         except Exception:
             cached_pdf = None
+        timings['pdf_cache_lookup_ms'] = round((monotonic_time.perf_counter() - cache_started) * 1000, 2)
         if cached_pdf:
             pdf_bytes = cached_pdf
         else:
             try:
+                extraction_started = monotonic_time.perf_counter()
                 timetable = extract_exam_timetable(workbook_bytes, cohort)
+                timings['exam_extraction_ms'] = round((monotonic_time.perf_counter() - extraction_started) * 1000, 2)
+                matching_started = monotonic_time.perf_counter()
+                timetable = match_exam_timetable_courses(timetable, catalogue_courses)
+                timings['course_catalogue_matching_ms'] = round((monotonic_time.perf_counter() - matching_started) * 1000, 2)
+                pdf_started = monotonic_time.perf_counter()
                 if isinstance(timetable, ExamGrid):
                     pdf_bytes = build_exam_grid_pdf(timetable, exam_type, version)
                 else:
                     pdf_bytes = build_exam_pdf(timetable, cohort, exam_type, version)
+                timings['pdf_generation_ms'] = round((monotonic_time.perf_counter() - pdf_started) * 1000, 2)
             except ExamCohortNotFound as exc:
                 logger.warning('Exam cohort unmatched error_id=%s type=%s cohort=%s', error_id, exam_type, cohort)
                 return _exam_error_response(str(exc), 'EXAM_COHORT_NOT_FOUND', 'cohort_matching', 404, error_id=error_id, details=str(exc))
             except ExamCohortAmbiguous as exc:
                 logger.warning('Ambiguous exam cohort match error_id=%s type=%s cohort=%s', error_id, exam_type, cohort)
                 return _exam_error_response(str(exc), 'EXAM_COHORT_AMBIGUOUS', 'cohort_matching', 409, error_id=error_id, details=str(exc))
+            except ExamCourseNotFound as exc:
+                logger.warning('Exam course absent from class catalogue error_id=%s type=%s cohort=%s detail=%s', error_id, exam_type, cohort, exc)
+                return _exam_error_response(str(exc), 'EXAM_COURSE_NOT_IN_CLASS_CATALOGUE', 'course_catalogue_matching', 422, error_id=error_id, details=str(exc))
+            except ExamCourseAmbiguous as exc:
+                logger.warning('Exam course ambiguous in class catalogue error_id=%s type=%s cohort=%s detail=%s', error_id, exam_type, cohort, exc)
+                return _exam_error_response(str(exc), 'EXAM_COURSE_CATALOGUE_AMBIGUOUS', 'course_catalogue_matching', 409, error_id=error_id, details=str(exc))
             except ExamTimetableError as exc:
                 logger.warning('Exam workbook parsing failed error_id=%s type=%s stage=workbook_parsing', error_id, exam_type)
                 return _exam_error_response(str(exc), 'EXAM_WORKBOOK_PARSE_FAILED', 'workbook_parsing', 422, error_id=error_id, details=str(exc))
@@ -385,6 +444,15 @@ def api_tenant_exam_timetable_pdf(request, exam_type):
         response['Content-Disposition'] = f'attachment; filename="{_safe_download_name(cohort, exam_type, version)}"'
         response['Cache-Control'] = 'private, no-store'
         response['X-Exam-Source-Version'] = str(version)
+        timings['total_request_ms'] = round((monotonic_time.perf_counter() - request_started) * 1000, 2)
+        logger.info('exam_timetable_pdf %s', json.dumps({
+            'error_id': error_id,
+            'source_type': exam_type,
+            'tenant_schema': schema_name,
+            'source_version': version,
+            'class_catalogue_version': catalogue_version,
+            **timings,
+        }, sort_keys=True))
         return response
     except DatabaseError:
         logger.exception('Examination PDF database failure error_id=%s tenant_schema=%s type=%s', error_id, schema_name, exam_type)
