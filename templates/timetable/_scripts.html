@@ -2262,7 +2262,13 @@ window.UniCotTimetable = (() => {
         }
       }
 
-      return { init, retry, setManagementAccess, getManagementAccessError: () => managementAccessError };
+      return {
+        init,
+        retry,
+        setManagementAccess,
+        hasManagementAccess: () => CAN_MANAGE,
+        getManagementAccessError: () => managementAccessError
+      };
     })();
 
     {% if not integrated_timetable %}document.addEventListener('DOMContentLoaded', UniCotTimetable.init);{% endif %}

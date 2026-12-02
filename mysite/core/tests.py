@@ -1,5 +1,7 @@
 import json
 import re
+import shutil
+import subprocess
 import tempfile
 import uuid
 from contextlib import contextmanager, nullcontext
@@ -1765,6 +1767,92 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
         self.assertLess(opener.index("ensureOwnerAdminSectionAccess('Schedule and Venue Management')"), opener.index('activateIntegratedTimetable(true)'))
         self.assertIn("classList.add('timetable-section-open')", source)
         self.assertIn("classList.remove('timetable-section-open'", source)
+
+    def test_timetable_navigation_permission_flow_executes_without_global_permission(self):
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('Node.js is required to execute the dashboard navigation functions.')
+        source = (settings.BASE_DIR / 'templates' / 'system_index.html').read_text()
+        module_source = (settings.BASE_DIR / 'templates' / 'timetable' / '_scripts.html').read_text()
+
+        def extract_function(name):
+            start = source.index(f'async function {name}(')
+            opening = source.index('{', start)
+            depth = 0
+            for index in range(opening, len(source)):
+                if source[index] == '{':
+                    depth += 1
+                elif source[index] == '}':
+                    depth -= 1
+                    if depth == 0:
+                        return source[start:index + 1]
+            self.fail(f'Could not extract {name}()')
+
+        functions = '\n'.join(extract_function(name) for name in (
+            'openTimetableShortcut', 'openScheduleManagement',
+        ))
+        self.assertNotIn('CAN_MANAGE', functions)
+        self.assertIn('hasManagementAccess: () => CAN_MANAGE', module_source)
+        harness = r'''
+const assert = require('node:assert/strict');
+let IS_OWNER_TENANT_CONTEXT = false;
+let ownerSession = false;
+let ownerGate = true;
+let canManage = false;
+let managerGranted = false;
+let readerOpened = false;
+let managementOpened = false;
+let gateChecks = 0;
+let noticeShown = false;
+const calls = [];
+const window = { UniCotTimetable: {
+  hasManagementAccess: () => canManage,
+  setManagementAccess: async (value) => { calls.push(['set', value]); managerGranted = value && canManage; return managerGranted; },
+  getManagementAccessError: () => 'Platform administrator authentication is required.'
+} };
+const document = { getElementById: (id) => id === 'timetablePermissionNotice'
+  ? { set hidden(value) { noticeShown = !value; } }
+  : id === 'timetablePermissionMessage' ? { set textContent(value) {} }
+  : { classList: { remove() {} } } };
+async function hasOwnerAdminSession() { return ownerSession; }
+async function ensureOwnerAdminSectionAccess() { gateChecks++; return ownerGate; }
+function activateIntegratedTimetable(edit) { if (edit) managementOpened = true; else readerOpened = true; }
+'''
+        scenarios = r'''
+(async () => {
+  // Public visitors open the integrated reader without an owner prompt or edit grant.
+  await openTimetableShortcut();
+  assert.equal(readerOpened, true); assert.equal(managerGranted, false); assert.equal(gateChecks, 0);
+
+  // An unauthenticated tenant owner stays a reader from the shortcut.
+  readerOpened = false; IS_OWNER_TENANT_CONTEXT = true; ownerSession = false;
+  await openTimetableShortcut();
+  assert.equal(readerOpened, true); assert.equal(managerGranted, false);
+
+  // The admin card gates access; an authenticated owner proceeds to the backend check.
+  ownerSession = true; readerOpened = false; ownerGate = true;
+  await openScheduleManagement();
+  assert.equal(gateChecks, 1); assert.equal(managementOpened, true);
+  assert.equal(managerGranted, false); assert.equal(noticeShown, true);
+
+  // A server-authorized platform admin bypasses the tenant-owner login gate.
+  IS_OWNER_TENANT_CONTEXT = true; canManage = true; ownerSession = false; gateChecks = 0;
+  await openScheduleManagement();
+  assert.equal(gateChecks, 0); assert.equal(managerGranted, true);
+
+  // A denied owner is stopped before the timetable is opened.
+  ownerGate = false; canManage = false; managementOpened = false;
+  await openScheduleManagement();
+  assert.equal(managementOpened, false);
+  console.log('timetable navigation scenarios passed');
+})().catch((error) => { console.error(error); process.exitCode = 1; });
+'''
+        result = subprocess.run(
+            [node, '-e', harness + '\n' + functions + '\n' + scenarios],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
+        self.assertIn('scenarios passed', result.stdout)
 
     def test_standalone_timetable_page_remains_available_and_protected(self):
         request = RequestFactory().get('/timetable/')
