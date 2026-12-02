@@ -193,6 +193,9 @@ class TenantMiddleware:
         hostname = host.split(':', 1)[0].lower()
         public_tenant = self._get_public_tenant_context(request)
 
+        diagnostic = getattr(request, '_catalogue_diagnostic_context', None)
+        if diagnostic is not None:
+            diagnostic['stage'] = 'tenant_resolution'
         path_tenant = self._extract_path_tenant(request.path)
         if path_tenant:
             client_request_id = str(request.headers.get('X-Client-Request-ID', '') or '').strip()
@@ -202,6 +205,11 @@ class TenantMiddleware:
             tenant = self._resolve_path_tenant(path_tenant, client_request_id)
             if not tenant:
                 return HttpResponseNotFound('Tenant not found')
+
+            if diagnostic is not None:
+                diagnostic['stage'] = 'tenant_resolved'
+                diagnostic['tenant_id'] = tenant.id
+                diagnostic['tenant_schema'] = tenant.schema_name
 
             if tenant.provisioning_state != tenant.PROVISIONING_READY:
                 return self._provisioning_response(request, tenant)
@@ -218,6 +226,8 @@ class TenantMiddleware:
                         tenant_key=tenant.tenant_key,
                     )
 
+            if diagnostic is not None:
+                diagnostic['stage'] = 'tenant_schema_activation'
             return self._run_with_schema(request, tenant)
 
         legacy_tenant = self._extract_legacy_path_tenant(request.path)

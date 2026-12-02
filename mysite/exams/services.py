@@ -144,7 +144,8 @@ def _load_exam_workbook(file_bytes, *, read_only=False):
             if sum(item.file_size for item in archive.infolist()) > 120 * 1024 * 1024:
                 raise ExamTimetableError('The expanded workbook is too large to process safely.')
             worksheet_names = sorted(
-                name for name in names if re.fullmatch(r'xl/worksheets/sheet\d+\.xml', name)
+                name for name in names
+                if re.fullmatch(r'xl/worksheets/sheet\d+\.xml', name)
             )
             if len(worksheet_names) > max_sheets:
                 raise ExamTimetableError(
@@ -275,7 +276,8 @@ def _find_grid_sections(file_bytes):
                     ))
                 section['days'].append(ExamGridDay(day_label, tuple(cells)))
 
-            for row in sheet.iter_rows(values_only=True):
+            rows = iter(sheet.iter_rows(values_only=True))
+            for row in rows:
                 columns = _grid_times(row)
                 if columns:
                     if pending_day is not None:
@@ -319,10 +321,15 @@ def _find_grid_sections(file_bytes):
     return sections
 
 
-def extract_exam_timetable(file_bytes, cohort):
+def extract_exam_timetable(file_bytes, cohort, diagnostic_callback=None):
     """Extract either the workbook's timetable grid or its row-oriented exam table."""
+    if diagnostic_callback:
+        diagnostic_callback('EXAM_PDF_WORKBOOK_VALIDATION')
+        diagnostic_callback('EXAM_PDF_WORKSHEET_SCAN')
     sections = _find_grid_sections(file_bytes)
     if sections:
+        if diagnostic_callback:
+            diagnostic_callback('EXAM_PDF_COURSE_MATCHING')
         selected_label = _resolve_target(cohort, [section['cohort'] for section in sections])
         matches = [section for section in sections if _cohort_identity(section['cohort']) == selected_label]
         if len(matches) != 1:
@@ -330,11 +337,13 @@ def extract_exam_timetable(file_bytes, cohort):
                 f'The cohort {cohort} appears in multiple examination timetable sections.'
             )
         section = matches[0]
+        if diagnostic_callback:
+            diagnostic_callback('EXAM_PDF_EXAM_EXTRACTION')
         return ExamGrid(
             title=section['title'], cohort=section['cohort'],
             time_slots=section['time_slots'], days=section['days'],
         )
-    return extract_cohort_records(file_bytes, cohort)
+    return extract_cohort_records(file_bytes, cohort, diagnostic_callback=diagnostic_callback)
 
 
 def _expanded_rows(sheet):
@@ -441,9 +450,13 @@ def _time_values(row, columns, row_number):
     return _parse_time(match.group(1), row_number), _parse_time(match.group(2), row_number)
 
 
-def extract_cohort_records(file_bytes, cohort):
+def extract_cohort_records(file_bytes, cohort, diagnostic_callback=None):
     """Extract strict row-oriented tables with a cohort column or cohort sheet."""
+    if diagnostic_callback:
+        diagnostic_callback('EXAM_PDF_WORKBOOK_VALIDATION')
     workbook = _load_exam_workbook(file_bytes)
+    if diagnostic_callback:
+        diagnostic_callback('EXAM_PDF_WORKSHEET_SCAN')
     tables = []
     for sheet in workbook.worksheets:
         rows = _expanded_rows(sheet)
@@ -458,7 +471,11 @@ def extract_cohort_records(file_bytes, cohort):
                     for row in rows
                     if columns['cohort'] < len(row) and _cell_text(row[columns['cohort']])
                 )
+    if diagnostic_callback:
+        diagnostic_callback('EXAM_PDF_COURSE_MATCHING')
     selected = _resolve_target(cohort, candidates)
+    if diagnostic_callback:
+        diagnostic_callback('EXAM_PDF_EXAM_EXTRACTION')
     records = []
     for sheet, rows, headers in tables:
         title_match = _sheet_cohort(sheet.title) == selected

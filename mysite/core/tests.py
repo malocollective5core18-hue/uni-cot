@@ -20,9 +20,10 @@ from django.db import DatabaseError, IntegrityError, ProgrammingError, connectio
 from django.db.migrations.executor import MigrationExecutor
 from django.db.migrations.loader import MigrationLoader
 from django.db.migrations.recorder import MigrationRecorder
+from django.http import HttpResponse
 from django_tenants.utils import schema_context
 from django.contrib.auth.hashers import check_password, make_password
-from django.test import RequestFactory, SimpleTestCase, TestCase, TransactionTestCase, override_settings
+from django.test import Client, RequestFactory, SimpleTestCase, TestCase, TransactionTestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.template.loader import render_to_string
 from django.urls import resolve, reverse
@@ -72,6 +73,17 @@ def assert_application_queries(testcase, *, application_queries, schema_switches
         application_sql, application_queries,
         f'Expected {application_queries} application SQL statements; got {captured.captured_queries}',
     )
+
+
+class CatalogueExplodingMiddleware:
+    """Exercise Django's pre-view exception path for catalogue diagnostics."""
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        request.session = {'service_user': {'user_type': 'owner', 'owner_id': 73}}
+        raise RuntimeError('storage failed at https://private.example/file?signature=secret')
 
 
 class SessionConfigurationTests(SimpleTestCase):
@@ -361,6 +373,132 @@ class OwnerCourseCatalogueEndpointFailureTests(SimpleTestCase):
         request.tenant = self.tenant
         request.session = {'service_user': {'user_type': 'owner', 'owner_id': self.tenant.owner_id}}
         return request
+
+    def test_real_client_pre_view_exception_keeps_one_id_and_logs_safe_traceback(self):
+        client_id = 'UNI-TT-CLIENT-10A44D62-5D2D-4C1D-9F6B-3FA18F1743AE'
+        path = '/t/bcit/2/2MHhWJsnR4jrnBNc1uBh/api/timetable/catalogue/?with_state=1'
+        with override_settings(
+            DEBUG=False,
+            ALLOWED_HOSTS=['testserver'],
+            MIDDLEWARE=[
+                'mysite.catalogue_diagnostic_middleware.CatalogueDiagnosticMiddleware',
+                'core.tests.CatalogueExplodingMiddleware',
+            ],
+        ), self.assertLogs('core.catalogue', level='ERROR') as captured:
+            response = Client(raise_request_exception=False).get(
+                path, HTTP_X_CLIENT_REQUEST_ID=client_id,
+            )
+
+        payload = json.loads(response.content)
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(payload['error_code'], 'UNHANDLED_CATALOGUE_SERVER_ERROR')
+        self.assertEqual(payload['client_request_id'], client_id)
+        self.assertEqual(response['X-Error-ID'], payload['error_id'])
+        self.assertIn(payload['error_id'], captured.output[0])
+        self.assertIn('exception_type=RuntimeError', captured.output[0])
+        self.assertIn('resolved_url=api_owner_timetable_catalogue', captured.output[0])
+        self.assertNotIn('private.example', captured.output[0])
+        self.assertNotIn('signature=secret', captured.output[0])
+
+    def test_tenant_prefixed_catalogue_dispatch_accepts_route_args_and_preserves_access(self):
+        tenant = SimpleNamespace(
+            id=2, schema_name='bcit', subdomain='bcit', is_active=True, owner_id=2,
+        )
+        course = {
+            'cohort': 'CICT (140)', 'code': 'ITT 05108',
+            'title': 'Computer Maintenance and Repair I',
+            'availability': [], 'schedules': [],
+        }
+        source = {'filename': 'students.xlsx', 'student_sheet_name': 'Students', 'version': 12}
+        indexed = {'institution_title': 'BCIT', 'courses': [course]}
+        exact_url = '/t/bcit/2/2MHhWJsnR4jrnBNc1uBh/api/timetable/catalogue/?with_state=1'
+        request = RequestFactory().get(exact_url)
+        request.tenant = tenant
+        request.session = {'service_user': {'user_type': 'owner', 'owner_id': 2}}
+        match = resolve(request.path_info)
+
+        state_row = SimpleNamespace(
+            state={'configured_course': {'cohort': 'CICT (140)', 'code': 'ITT 05108', 'title': course['title']}},
+            revision=3,
+        )
+        query_wrapper, queries = capture_queries()
+        with patch('service.views._has_owner_admin_access', return_value=True) as access, patch.object(
+            views, '_read_owner_course_catalogue', return_value=(source, indexed),
+        ), patch.object(
+            views.TenantTimetableState.objects, 'filter', return_value=Mock(first=Mock(return_value=state_row)),
+        ) as state_filter, query_wrapper:
+            response = match.func(request, **match.kwargs)
+
+        self.assertEqual(response.status_code, 200)
+        payload = json.loads(response.content)
+        self.assertEqual(payload['courses'][0]['code'], 'ITT 05108')
+        self.assertEqual(payload['configured_course']['cohort'], 'CICT (140)')
+        access.assert_called_once_with(request, tenant)
+        state_filter.assert_called_once_with(pk=1)
+        self.assertEqual(queries, [])
+
+        search_request = RequestFactory().get(exact_url.split('?')[0], {'q': 'cict'})
+        search_request.tenant = tenant
+        search_request.session = {'service_user': {'user_type': 'owner', 'owner_id': 2}}
+        search_match = resolve(search_request.path_info)
+        query_wrapper, queries = capture_queries()
+        with patch('service.views._has_owner_admin_access', return_value=True), patch.object(
+            views, '_read_owner_course_catalogue', return_value=(source, indexed),
+        ), patch.object(views.TenantTimetableState.objects, 'filter') as search_state_filter, query_wrapper:
+            search_response = search_match.func(search_request, **search_match.kwargs)
+        self.assertEqual(search_response.status_code, 200)
+        self.assertEqual(json.loads(search_response.content)['courses'][0]['cohort'], 'CICT (140)')
+        search_state_filter.assert_not_called()
+        self.assertEqual(queries, [])
+
+        denied_request = RequestFactory().get(exact_url)
+        denied_request.tenant = tenant
+        denied_request.session = {'service_user': {'user_type': 'member', 'owner_id': 2}}
+        denied_match = resolve(denied_request.path_info)
+        query_wrapper, queries = capture_queries()
+        with patch('service.views._has_owner_admin_access', return_value=False), patch.object(
+            views, '_read_owner_course_catalogue',
+        ) as read_catalogue, query_wrapper:
+            denied_response = denied_match.func(denied_request, **denied_match.kwargs)
+        self.assertEqual(denied_response.status_code, 403)
+        read_catalogue.assert_not_called()
+        self.assertEqual(queries, [])
+
+    def test_tenant_prefixed_timetable_api_signatures_accept_route_args(self):
+        tenant_path = '/t/bcit/2/2MHhWJsnR4jrnBNc1uBh/'
+        tenant = SimpleNamespace(id=2, schema_name='bcit', is_active=True, owner_id=2)
+
+        configuration_request = RequestFactory().put(
+            tenant_path + 'api/timetable/configuration/', data='{}', content_type='application/json',
+        )
+        configuration_request.tenant = tenant
+        configuration_request.session = {'service_user': {'user_type': 'member', 'owner_id': 2}}
+        configuration_match = resolve(configuration_request.path_info)
+        query_wrapper, queries = capture_queries()
+        with patch('service.views._has_owner_admin_access', return_value=False), query_wrapper:
+            configuration_response = configuration_match.func(configuration_request, **configuration_match.kwargs)
+        self.assertEqual(configuration_response.status_code, 403)
+        self.assertEqual(queries, [])
+
+        source_request = RequestFactory().get(tenant_path + 'api/timetable/source-file/')
+        source_request.tenant = tenant
+        source_request.session = {'service_user': {'user_type': 'member', 'owner_id': 2}}
+        source_match = resolve(source_request.path_info)
+        query_wrapper, queries = capture_queries()
+        with patch('service.views._has_owner_admin_access', return_value=False), query_wrapper:
+            source_response = source_match.func(source_request, **source_match.kwargs)
+        self.assertEqual(source_response.status_code, 403)
+        self.assertEqual(queries, [])
+
+        visibility_request = RequestFactory().get(
+            tenant_path + 'api/external-tables/17/toggle-visibility/',
+        )
+        visibility_match = resolve(visibility_request.path_info)
+        table_queryset = Mock(get=Mock(return_value=SimpleNamespace()))
+        with patch.object(views, '_scope_external_tables_queryset', return_value=table_queryset):
+            visibility_response = visibility_match.func(visibility_request, **visibility_match.kwargs)
+        self.assertEqual(visibility_response.status_code, 405)
+        table_queryset.get.assert_called_once_with(id=17)
 
     def test_missing_tenant_state_is_a_successful_unconfigured_result(self):
         request = self._request()
@@ -652,6 +790,39 @@ class OwnerCourseCatalogueEndpointFailureTests(SimpleTestCase):
 
         self.assertEqual(response.status_code, 500)
         self.assertEqual(json.loads(response.content)['client_request_id'], 'UNI-TT-CLIENT-SESSION-FAIL-0001')
+
+    def test_unhandled_exam_pdf_error_handler_returns_correlated_json_without_claiming_traceback(self):
+        request = self._request(
+            '/t/bcit/2/example-key/api/timetable/exam-pdf/test1/',
+            HTTP_X_CLIENT_REQUEST_ID='UNI-EXAM-CLIENT-75df96df-bf2b-49c5-a3c5-1243ba67c4d9',
+        )
+        with self.assertLogs('mysite.exams.pdf', level='ERROR') as captured:
+            response = views.timetable_catalogue_server_error(request)
+        payload = json.loads(response.content)
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(response['Content-Type'], 'application/json')
+        self.assertRegex(payload['request_id'], r'^EXAM-PDF-[0-9a-f-]{36}$')
+        self.assertEqual(payload['stage'], 'EXAM_PDF_TENANT_RESOLUTION')
+        self.assertEqual(payload['client_request_id'], 'UNI-EXAM-CLIENT-75df96df-bf2b-49c5-a3c5-1243ba67c4d9')
+        self.assertEqual(response['X-Exam-PDF-Request-ID'], payload['request_id'])
+        self.assertIn('EXAM_PDF_FAILURE', captured.output[0])
+        self.assertNotIn('Traceback', captured.output[0])
+
+    def test_unhandled_server_error_preserves_html_for_non_timetable_pages(self):
+        request = self._request('/system/')
+        fallback = Mock(return_value=HttpResponse('server error', status=500))
+        with patch('django.views.defaults.server_error', fallback):
+            response = views.timetable_catalogue_server_error(request)
+        fallback.assert_called_once_with(request)
+        self.assertEqual(response['Content-Type'], 'text/html; charset=utf-8')
+
+    def test_unhandled_exam_handler_does_not_capture_unrelated_api_errors(self):
+        request = self._request('/api/other-resource/')
+        fallback = Mock(return_value=HttpResponse('server error', status=500))
+        with patch('django.views.defaults.server_error', fallback):
+            response = views.timetable_catalogue_server_error(request)
+        fallback.assert_called_once_with(request)
+        self.assertEqual(response['Content-Type'], 'text/html; charset=utf-8')
 
     def test_public_service_and_tenant_prefixed_catalogue_urls_resolve(self):
         paths = (
@@ -1534,13 +1705,14 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
         self.assertIn('Configure academic timetable', owner)
 
         timetable_content = (templates / 'timetable/_content.html').read_text()
-        self.assertIn('id="openCourseCatalogueBtn"', timetable_content)
-        self.assertIn('id="courseCatalogueDialog"', timetable_content)
-        self.assertIn('id="courseCatalogueSearch"', timetable_content)
-        self.assertIn('course code, course name or cohort', timetable_content)
-        self.assertIn('function renderCourseCatalogue(query = \'\')', timetable_scripts)
-        self.assertIn('function selectCatalogueCourse(scheduleId)', timetable_scripts)
-        self.assertIn('handleScheduleClick(selected.id)', timetable_scripts)
+        self.assertNotIn('openCourseCatalogueBtn', timetable_content)
+        self.assertNotIn('courseCatalogueDialog', timetable_content)
+        self.assertNotIn('openCourseCatalogueBtn', timetable_scripts)
+        self.assertNotIn('courseCatalogueDialog', timetable_scripts)
+        owner_dashboard = (templates / 'owner_dashboard.html').read_text()
+        self.assertIn('id="ownerCourseSearchPanel"', owner_dashboard)
+        self.assertIn('id="ownerCourseSearch"', owner_dashboard)
+        self.assertIn('id="ownerCourseResults"', owner_dashboard)
 
     def test_owner_course_search_suggests_cohort_names_and_lists_modules(self):
         owner_dashboard = (settings.BASE_DIR / 'templates' / 'owner_dashboard.html').read_text()
@@ -1562,6 +1734,7 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
         dashboard = (templates / 'system_index.html').read_text()
         standalone = (templates / 'timetable.html').read_text()
         founder = (templates / 'admin_only/founder_SAAS_system_control.html').read_text()
+        owner_dashboard = (templates / 'owner_dashboard.html').read_text()
         scripts = (templates / 'timetable/_scripts.html').read_text()
         styles = (templates / 'timetable/_styles.html').read_text()
         content = (templates / 'timetable/_content.html').read_text()
@@ -1571,13 +1744,13 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
         self.assertIn("if (!window.XLSX || typeof window.XLSX.read !== 'function')", scripts)
         self.assertIn('await init();', scripts)
         self.assertIn('state.timetableLoadError', scripts)
-        self.assertIn('data-catalogue-retry', scripts)
-        self.assertIn('course-catalogue-result-heading', scripts)
-        self.assertIn('course-catalogue-eyebrow', content)
-        self.assertIn('@media(max-width:560px)', styles)
-        self.assertIn('.course-catalogue-search-wrap>input:focus', styles)
-        self.assertIn('.course-catalogue-body>label', styles)
-        self.assertIn('.course-catalogue-result:focus-visible', styles)
+        self.assertNotIn('openCourseCatalogueBtn', content)
+        self.assertNotIn('courseCatalogueDialog', content)
+        self.assertNotIn('course-catalogue-dialog', styles)
+        self.assertIn('id="ownerCourseSearchPanel"', owner_dashboard)
+        self.assertIn('id="ownerCourseSearch"', owner_dashboard)
+        self.assertIn('id="ownerCourseResults"', owner_dashboard)
+        self.assertIn('loadOwnerCourseCatalogue', owner_dashboard)
 
     def test_schedule_management_uses_native_timetable_section(self):
         source = (settings.BASE_DIR / 'templates' / 'system_index.html').read_text()
@@ -1837,6 +2010,9 @@ function showTemporaryMessage() {}
         self.assertIn('data-exam-download="test1"', rendered)
         self.assertIn('data-exam-download="supplementary"', rendered)
         self.assertIn('exam_tt_seen_${examType}', rendered)
+        self.assertIn('X-Client-Request-ID', rendered)
+        self.assertIn('X-Exam-PDF-Request-ID', rendered)
+        self.assertIn('Support reference:', rendered)
         self.assertIn("contentType.includes('application/pdf')", rendered)
         self.assertIn("button.setAttribute('aria-busy', 'true');", rendered)
         self.assertIn("button.removeAttribute('aria-busy');", rendered)

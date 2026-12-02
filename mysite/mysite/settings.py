@@ -239,6 +239,7 @@ CLOUDINARY_STORAGE = {
 # ============================================================
 
 MIDDLEWARE = [
+    'mysite.catalogue_diagnostic_middleware.CatalogueDiagnosticMiddleware',
     'mysite.exam_pdf_middleware.ExamPDFDiagnosticMiddleware',
     'mysite.operational_middleware.OperationalEndpointMiddleware',
     'django.middleware.security.SecurityMiddleware',
@@ -252,6 +253,27 @@ MIDDLEWARE = [
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
+
+# Keep the examination PDF stage events and tracebacks searchable in platform logs.
+LOGGING = {
+    'version': 1,
+    'disable_existing_loggers': False,
+    'handlers': {
+        'exam_pdf_console': {'class': 'logging.StreamHandler'},
+    },
+    'loggers': {
+        'core.catalogue': {
+            'handlers': ['exam_pdf_console'],
+            'level': 'INFO',
+            'propagate': False,
+        },
+        'mysite.exams.pdf': {
+            'handlers': ['exam_pdf_console'],
+            'level': 'INFO',
+            'propagate': False,
+        },
+    },
+}
 
 if USE_TENANT_INFRA:
     # Keep operational endpoints such as /healthz/ and /internal/ routes
@@ -364,8 +386,9 @@ else:
 
 RING0_API_CACHE_TTL = int(os.getenv('RING0_API_CACHE_TTL', '20'))
 
-# Bound examination workbook work; over-limit uploads fail clearly without
-# silently omitting valid timetable rows.
+# Bound workbook parsing work without silently dropping rows. Workbooks beyond
+# these limits return a validation error and can be processed after splitting
+# or an explicit deployment configuration change.
 EXAM_PDF_MAX_WORKSHEETS = int(os.getenv('EXAM_PDF_MAX_WORKSHEETS', '50'))
 EXAM_PDF_MAX_WORKSHEET_ROWS = int(os.getenv('EXAM_PDF_MAX_WORKSHEET_ROWS', '50000'))
 EXAM_PDF_MAX_WORKSHEET_COLUMNS = int(os.getenv('EXAM_PDF_MAX_WORKSHEET_COLUMNS', '512'))
