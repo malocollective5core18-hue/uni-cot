@@ -5,10 +5,13 @@ from datetime import date, datetime, time
 from io import BytesIO
 import re
 import unicodedata
+from xml.etree import ElementTree
 from zipfile import BadZipFile, ZipFile
 
+from django.conf import settings
 from django.utils import timezone
 from openpyxl import load_workbook
+from openpyxl.utils.cell import range_boundaries
 
 from .models import FounderExamTimetableSource
 
@@ -129,6 +132,10 @@ def _header_field(value):
 
 
 def _load_exam_workbook(file_bytes, *, read_only=False):
+    max_sheets = max(1, int(getattr(settings, 'EXAM_PDF_MAX_WORKSHEETS', 50)))
+    max_rows = max(1, int(getattr(settings, 'EXAM_PDF_MAX_WORKSHEET_ROWS', 50000)))
+    max_columns = max(1, int(getattr(settings, 'EXAM_PDF_MAX_WORKSHEET_COLUMNS', 512)))
+    max_cells = max(1, int(getattr(settings, 'EXAM_PDF_MAX_WORKSHEET_CELLS', 2000000)))
     try:
         with ZipFile(BytesIO(file_bytes)) as archive:
             names = set(archive.namelist())
@@ -136,6 +143,37 @@ def _load_exam_workbook(file_bytes, *, read_only=False):
                 raise ExamTimetableError('Upload a valid .xlsx examination workbook.')
             if sum(item.file_size for item in archive.infolist()) > 120 * 1024 * 1024:
                 raise ExamTimetableError('The expanded workbook is too large to process safely.')
+            worksheet_names = sorted(
+                name for name in names
+                if re.fullmatch(r'xl/worksheets/sheet\d+\.xml', name)
+            )
+            if len(worksheet_names) > max_sheets:
+                raise ExamTimetableError(
+                    f'The workbook has more than {max_sheets} worksheets; split it into smaller workbooks.'
+                )
+            for worksheet_name in worksheet_names:
+                try:
+                    with archive.open(worksheet_name) as worksheet_xml:
+                        for _event, element in ElementTree.iterparse(worksheet_xml, events=('start',)):
+                            if element.tag.rsplit('}', 1)[-1] != 'dimension':
+                                continue
+                            dimension = element.attrib.get('ref')
+                            if dimension:
+                                _min_col, _min_row, max_col, max_row = range_boundaries(dimension)
+                                if (
+                                    (max_row or 0) > max_rows
+                                    or (max_col or 0) > max_columns
+                                    or (max_row or 0) * (max_col or 0) > max_cells
+                                ):
+                                    raise ExamTimetableError(
+                                        f'Worksheet {worksheet_name} exceeds the configured processing limit '
+                                        f'({max_rows} rows, {max_columns} columns, {max_cells} cells).'
+                                    )
+                            break
+                except ElementTree.ParseError as exc:
+                    raise ExamTimetableError(
+                        'The uploaded .xlsx workbook is damaged or unsupported.'
+                    ) from exc
         workbook = load_workbook(BytesIO(file_bytes), read_only=read_only, data_only=True)
     except ExamTimetableError:
         raise
@@ -143,6 +181,22 @@ def _load_exam_workbook(file_bytes, *, read_only=False):
         raise ExamTimetableError('The uploaded .xlsx workbook is damaged or unsupported.') from exc
     if not workbook.worksheets:
         raise ExamTimetableError('The workbook does not contain a worksheet.')
+    if len(workbook.worksheets) > max_sheets:
+        workbook.close()
+        raise ExamTimetableError(
+            f'The workbook has more than {max_sheets} worksheets; split it into smaller workbooks.'
+        )
+    for sheet in workbook.worksheets:
+        if (
+            (sheet.max_row or 0) > max_rows
+            or (sheet.max_column or 0) > max_columns
+            or (sheet.max_row or 0) * (sheet.max_column or 0) > max_cells
+        ):
+            workbook.close()
+            raise ExamTimetableError(
+                f'Worksheet {sheet.title} exceeds the configured processing limit '
+                f'({max_rows} rows, {max_columns} columns, {max_cells} cells).'
+            )
     return workbook
 
 
@@ -180,66 +234,88 @@ def _is_exam_day(value):
 
 
 def _find_grid_sections(file_bytes):
-    """Read timetable-shaped workbooks without expanding their many Excel merges."""
+    """Stream timetable-shaped sheets without expanding worksheet rows or merges."""
     workbook = _load_exam_workbook(file_bytes, read_only=True)
     sections = []
     try:
         for sheet in workbook.worksheets:
-            rows = list(sheet.iter_rows(values_only=True))
-            headers = [(index, _grid_times(row)) for index, row in enumerate(rows)]
-            headers = [(index, times) for index, times in headers if times]
-            for header_position, (header_index, columns) in enumerate(headers):
-                if header_index < 1:
-                    continue
-                cohort_row = rows[header_index - 1]
-                cohort = _cell_text(cohort_row[1] if len(cohort_row) > 1 else '')
-                if not cohort:
-                    cohort = _sheet_cohort(sheet.title)
-                    if re.fullmatch(r'SHEET\s*\d*', cohort):
-                        cohort = ''
-                if not normalize_cohort(cohort):
-                    continue
-                title = ''
-                if header_index >= 2:
-                    title_row = rows[header_index - 2]
-                    title = _cell_text(title_row[0] if title_row else '')
-                end_index = headers[header_position + 1][0] if header_position + 1 < len(headers) else len(rows)
-                days = []
-                row_index = header_index + 1
-                while row_index < end_index:
-                    row = rows[row_index]
-                    day_label = _cell_text(row[0] if row else '')
-                    if not _is_exam_day(day_label):
-                        row_index += 1
-                        continue
-                    detail_row = rows[row_index + 1] if row_index + 1 < end_index else ()
-                    if detail_row and _is_exam_day(detail_row[0] if detail_row else ''):
-                        detail_row = ()
-                    cells = []
-                    for column_index in range(len(columns)):
-                        source_column = column_index + 1
-                        value = _cell_text(row[source_column] if source_column < len(row) else '')
-                        upper_value = value.upper()
-                        blocked = upper_value in {'-X-', 'X'}
-                        course = '' if not value or upper_value in {'---', '-X-', 'X'} else value
-                        venue_value = _cell_text(
-                            detail_row[source_column] if source_column < len(detail_row) else ''
-                        )
-                        cells.append(ExamGridCell(
-                            course=course,
-                            venue=venue_value if course else '',
-                            blocked=blocked,
-                            marker=value if blocked else '',
-                        ))
-                    days.append(ExamGridDay(day_label, tuple(cells)))
-                    row_index += 2 if detail_row else 1
-                if days and any(cell.course for day in days for cell in day.cells):
+            previous_rows = []
+            current = None
+            pending_day = None
+
+            def finish_section(section):
+                if section and section['days'] and any(
+                    cell.course for day in section['days'] for cell in day.cells
+                ):
                     sections.append({
-                        'cohort': cohort,
-                        'title': title,
-                        'time_slots': columns,
-                        'days': tuple(days),
+                        'cohort': section['cohort'],
+                        'title': section['title'],
+                        'time_slots': section['time_slots'],
+                        'days': tuple(section['days']),
                     })
+
+            def append_day(section, day_row, detail_row=()):
+                if section is None:
+                    return
+                day_label = _cell_text(day_row[0] if day_row else '')
+                cells = []
+                for column_index in range(len(section['time_slots'])):
+                    source_column = column_index + 1
+                    value = _cell_text(day_row[source_column] if source_column < len(day_row) else '')
+                    upper_value = value.upper()
+                    blocked = upper_value in {'-X-', 'X'}
+                    course = '' if not value or upper_value in {'---', '-X-', 'X'} else value
+                    venue_value = _cell_text(
+                        detail_row[source_column] if source_column < len(detail_row) else ''
+                    )
+                    cells.append(ExamGridCell(
+                        course=course,
+                        venue=venue_value if course else '',
+                        blocked=blocked,
+                        marker=value if blocked else '',
+                    ))
+                section['days'].append(ExamGridDay(day_label, tuple(cells)))
+
+            rows = iter(sheet.iter_rows(values_only=True))
+            for row in rows:
+                columns = _grid_times(row)
+                if columns:
+                    if pending_day is not None:
+                        append_day(current, pending_day)
+                        pending_day = None
+                    finish_section(current)
+                    cohort_row = previous_rows[-1] if previous_rows else ()
+                    cohort_b = _cell_text(cohort_row[1] if len(cohort_row) > 1 else '')
+                    cohort_a = _cell_text(cohort_row[0] if cohort_row else '')
+                    cohort = cohort_b or cohort_a
+                    if not normalize_cohort(cohort):
+                        cohort = _sheet_cohort(sheet.title)
+                        if re.fullmatch(r'SHEET\s*\d*', cohort):
+                            cohort = ''
+                    title_row = previous_rows[-2] if len(previous_rows) > 1 else ()
+                    current = {
+                        'cohort': cohort,
+                        'title': _cell_text(title_row[0] if title_row else ''),
+                        'time_slots': columns,
+                        'days': [],
+                    } if normalize_cohort(cohort) else None
+                elif current is not None:
+                    day_label = _cell_text(row[0] if row else '')
+                    if pending_day is not None:
+                        if _is_exam_day(day_label):
+                            append_day(current, pending_day)
+                            pending_day = row
+                        else:
+                            append_day(current, pending_day, row)
+                            pending_day = None
+                    elif _is_exam_day(day_label):
+                        pending_day = row
+                previous_rows.append(row)
+                if len(previous_rows) > 2:
+                    previous_rows.pop(0)
+            if pending_day is not None:
+                append_day(current, pending_day)
+            finish_section(current)
     finally:
         workbook.close()
     return sections
@@ -249,6 +325,7 @@ def extract_exam_timetable(file_bytes, cohort, diagnostic_callback=None):
     """Extract either the workbook's timetable grid or its row-oriented exam table."""
     if diagnostic_callback:
         diagnostic_callback('EXAM_PDF_WORKBOOK_VALIDATION')
+        diagnostic_callback('EXAM_PDF_WORKSHEET_SCAN')
     sections = _find_grid_sections(file_bytes)
     if sections:
         if diagnostic_callback:
@@ -283,9 +360,9 @@ def _expanded_rows(sheet):
     return rows
 
 
-def _find_header_rows(sheet):
+def _find_header_rows(sheet, rows=None):
     result = []
-    for row_index, row in enumerate(_expanded_rows(sheet)):
+    for row_index, row in enumerate(_expanded_rows(sheet) if rows is None else rows):
         columns = {}
         for column_index, value in enumerate(row):
             field = _header_field(value)
@@ -378,7 +455,12 @@ def extract_cohort_records(file_bytes, cohort, diagnostic_callback=None):
     if diagnostic_callback:
         diagnostic_callback('EXAM_PDF_WORKBOOK_VALIDATION')
     workbook = _load_exam_workbook(file_bytes)
-    tables = [(sheet, _expanded_rows(sheet), _find_header_rows(sheet)) for sheet in workbook.worksheets]
+    if diagnostic_callback:
+        diagnostic_callback('EXAM_PDF_WORKSHEET_SCAN')
+    tables = []
+    for sheet in workbook.worksheets:
+        rows = _expanded_rows(sheet)
+        tables.append((sheet, rows, _find_header_rows(sheet, rows)))
     candidates = []
     for sheet, rows, headers in tables:
         candidates.append(_sheet_cohort(sheet.title))

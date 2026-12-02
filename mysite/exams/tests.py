@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection
-from django.test import RequestFactory, SimpleTestCase
+from django.test import RequestFactory, SimpleTestCase, override_settings
 from django.urls import resolve
 from openpyxl import Workbook
 
@@ -146,6 +146,25 @@ class ExamWorkbookServiceTests(SimpleTestCase):
         self.assertEqual(timetable.days[0].cells[2].venue, 'Hall A')
         self.assertTrue(timetable.days[0].cells[1].blocked)
         self.assertEqual(timetable.days[1].cells[0].course, '')
+
+    def test_grid_cohort_in_first_column_is_discovered_and_selected(self):
+        workbook = make_exam_workbook([('Sheet1', [
+            ['National Institute of Transport'],
+            ['BCIT (100)'],
+            [None, '07:00-08:00', '08:00-09:00', '09:00-10:00', '10:00-11:00'],
+            ['Monday 01/12/2026', 'ICT 101', '---', '---', '---'],
+            [None, 'Main Hall', None, None, None],
+        ])])
+        timetable = extract_exam_timetable(workbook, 'BCIT')
+        self.assertEqual(timetable.cohort, 'BCIT (100)')
+        self.assertEqual(timetable.days[0].cells[0].course, 'ICT 101')
+        self.assertEqual(timetable.days[0].cells[0].venue, 'Main Hall')
+
+    @override_settings(EXAM_PDF_MAX_WORKSHEET_ROWS=4)
+    def test_grid_parser_rejects_over_limit_dimensions_without_truncating(self):
+        workbook = make_grid_workbook()
+        with self.assertRaisesRegex(ExamTimetableError, 'configured processing limit'):
+            extract_exam_timetable(workbook, 'BAE')
     def test_exam_pdf_formats_office_heading_without_changing_source_times(self):
         timetable = views._demo_test1_timetable()
         self.assertEqual(len(timetable.time_slots), 15)
@@ -680,6 +699,46 @@ class ExamApiTests(SimpleTestCase):
         self.assertEqual(len(queries), 0)
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.content.startswith(b'%PDF-'))
+
+    def test_exam_pdf_cache_hit_skips_cloudinary_open(self):
+        tenant_state_manager = Mock()
+        tenant_state_manager.filter.return_value.values.return_value.first.return_value = {
+            'state': {'cohort': 'BAE (65)'}
+        }
+        source = SimpleNamespace(
+            pk=17, version=3, file=SimpleNamespace(name='test1.xlsx', open=Mock(side_effect=AssertionError('opened'))),
+        )
+        source_manager = Mock()
+        source_manager.filter.return_value.first.return_value = source
+        request = self.factory.get('/api/timetable/exam-pdf/test1/')
+        request.tenant = SimpleNamespace(schema_name='tenant_a', pk=7)
+        with capture_queries() as queries, patch.object(views, 'schema_context', return_value=nullcontext()), patch.object(
+            views.TenantTimetableState, 'objects', tenant_state_manager
+        ), patch.object(FounderExamTimetableSource, 'objects', source_manager), patch.object(
+            views.cache, 'get', return_value=b'%PDF-cached'
+        ) as cache_get:
+            response = views.api_tenant_exam_timetable_pdf(request, 'test1')
+        self.assertEqual(len(queries), 0)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.content, b'%PDF-cached')
+        source.file.open.assert_not_called()
+        self.assertTrue(cache_get.call_args.args[0].startswith('exam-pdf:v2:'))
+
+    def test_exam_pdf_cache_identity_isolated_by_tenant_cohort_type_and_source_version(self):
+        source = SimpleNamespace(pk=3, version=4, file=SimpleNamespace(name='source.xlsx'))
+        baseline = views._exam_pdf_cache_key(
+            SimpleNamespace(pk=1), 'tenant_a', 'BCIT (100)', 'test1', source,
+        )
+        variants = (
+            views._exam_pdf_cache_key(SimpleNamespace(pk=2), 'tenant_b', 'BCIT (100)', 'test1', source),
+            views._exam_pdf_cache_key(SimpleNamespace(pk=1), 'tenant_a', 'BCIT (60)', 'test1', source),
+            views._exam_pdf_cache_key(SimpleNamespace(pk=1), 'tenant_a', 'BCIT (100)', 'test2', source),
+            views._exam_pdf_cache_key(
+                SimpleNamespace(pk=1), 'tenant_a', 'BCIT (100)', 'test1',
+                SimpleNamespace(pk=3, version=5, file=source.file),
+            ),
+        )
+        self.assertEqual(len(set((baseline, *variants))), 5)
 
     def test_unexpected_response_construction_failure_gets_safe_json_and_traceback(self):
         workbook = make_exam_workbook([('Examinations', [

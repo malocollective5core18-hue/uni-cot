@@ -1,3 +1,4 @@
+import hashlib
 import logging
 import re
 import time
@@ -25,6 +26,7 @@ from .services import (
     ExamTimetableError,
     build_exam_grid_pdf,
     build_exam_pdf,
+    _cohort_identity,
     exam_sources_metadata,
     extract_exam_timetable,
     inspect_exam_workbook,
@@ -247,6 +249,7 @@ def _exam_pdf_log_event(context, event, *, status='-', exception=None):
         'EXAM_PDF_STORAGE_OPEN': 'cloudinary_storage',
         'EXAM_PDF_WORKBOOK_READ': 'cloudinary_storage',
         'EXAM_PDF_WORKBOOK_VALIDATION': 'openpyxl',
+        'EXAM_PDF_WORKSHEET_SCAN': 'exam_workbook_parser',
         'EXAM_PDF_COURSE_MATCHING': 'exam_workbook_parser',
         'EXAM_PDF_EXAM_EXTRACTION': 'exam_workbook_parser',
         'EXAM_PDF_RENDERING': 'reportlab',
@@ -263,6 +266,8 @@ def _exam_pdf_log_event(context, event, *, status='-', exception=None):
         'exam_type': context['exam_type'],
         'source_id': context['source_id'] if context['source_id'] is not None else '-',
         'source_version': context['source_version'] if context['source_version'] is not None else '-',
+        'selected_cohort': context.get('selected_cohort') or '-',
+        'cache_status': context.get('cache_status') or '-',
         'elapsed_ms': max(0, int((time.monotonic() - context['started_at']) * 1000)),
         'http_status': status,
         'exception_type': type(exception).__name__ if exception else '-',
@@ -319,6 +324,20 @@ def _exam_pdf_diagnostic_response(request, context, error_code, message, status,
     return response
 
 
+def _exam_pdf_cache_key(tenant, schema_name, cohort, exam_type, source):
+    """Build a tenant, cohort, type, and source-version isolated cache key."""
+    identity = '\x1f'.join(str(value or '') for value in (
+        schema_name,
+        getattr(tenant, 'pk', None),
+        _cohort_identity(cohort),
+        exam_type,
+        getattr(source, 'pk', None),
+        getattr(source, 'version', None),
+        getattr(getattr(source, 'file', None), 'name', None),
+    ))
+    return 'exam-pdf:v2:' + hashlib.sha256(identity.encode('utf-8')).hexdigest()
+
+
 def exam_pdf_unhandled_server_error(request):
     """Return a correlated JSON fallback; the exception signal logs the original error."""
     match = re.search(r'/api/timetable/exam-pdf/(test1|test2|ue)/', request.path or '')
@@ -366,6 +385,7 @@ def api_tenant_exam_timetable_pdf(request, exam_type, *args, **kwargs):
                 request, context, 'EXAM_PDF_COHORT_MISSING',
                 'This tenant has not saved a timetable cohort.', 400,
             )
+        context['selected_cohort'] = _cohort_identity(cohort)
 
         _exam_pdf_set_stage(context, 'EXAM_PDF_SCHEMA_SWITCH')
         _exam_pdf_set_stage(context, 'EXAM_PDF_SOURCE_LOOKUP')
@@ -378,50 +398,53 @@ def api_tenant_exam_timetable_pdf(request, exam_type, *args, **kwargs):
                 )
             context['source_id'] = getattr(source, 'pk', None)
             context['source_version'] = getattr(source, 'version', None)
+            cache_key = _exam_pdf_cache_key(tenant, schema_name, cohort, exam_type, source)
+            _exam_pdf_set_stage(context, 'EXAM_PDF_CACHE')
             try:
-                _exam_pdf_set_stage(context, 'EXAM_PDF_STORAGE_OPEN')
-                stored_file = source.file.open('rb')
+                cached_pdf = cache.get(cache_key)
+                if cached_pdf and (not isinstance(cached_pdf, bytes) or not cached_pdf.startswith(b'%PDF-')):
+                    _exam_pdf_log_event(context, 'EXAM_PDF_CACHE_FAILURE', status='fallback')
+                    cached_pdf = None
             except Exception as exc:
-                return _exam_pdf_diagnostic_response(
-                    request, context, 'EXAM_PDF_STORAGE_UNAVAILABLE',
-                    'The examination timetable file is temporarily unavailable.', 503, exc,
-                )
-            try:
-                _exam_pdf_set_stage(context, 'EXAM_PDF_WORKBOOK_READ')
-                with stored_file as workbook_file:
-                    workbook_bytes = workbook_file.read(MAX_UPLOAD_BYTES + 1)
-            except Exception as exc:
-                return _exam_pdf_diagnostic_response(
-                    request, context, 'EXAM_PDF_WORKBOOK_READ_FAILED',
-                    'The examination timetable file could not be read.', 503, exc,
-                )
-
-        _exam_pdf_set_stage(context, 'EXAM_PDF_WORKBOOK_VALIDATION')
-        if not isinstance(workbook_bytes, bytes):
-            return _exam_pdf_diagnostic_response(
-                request, context, 'EXAM_PDF_WORKBOOK_INVALID_BYTES',
-                'The examination timetable file could not be validated.', 422,
-            )
-        if len(workbook_bytes) > MAX_UPLOAD_BYTES:
-            return _exam_pdf_diagnostic_response(
-                request, context, 'EXAM_PDF_WORKBOOK_TOO_LARGE',
-                'The examination timetable file is too large to process.', 422,
-            )
-
-        cache_key = f"exam-pdf:{exam_type}:{context['source_version']}:{normalize_cohort(cohort)}"
-        _exam_pdf_set_stage(context, 'EXAM_PDF_CACHE')
-        try:
-            cached_pdf = cache.get(cache_key)
-            if cached_pdf and (not isinstance(cached_pdf, bytes) or not cached_pdf.startswith(b'%PDF-')):
-                _exam_pdf_log_event(context, 'EXAM_PDF_CACHE_FAILURE', status='fallback')
+                _exam_pdf_log_event(context, 'EXAM_PDF_CACHE_FAILURE', exception=exc)
                 cached_pdf = None
-        except Exception as exc:
-            _exam_pdf_log_event(context, 'EXAM_PDF_CACHE_FAILURE', exception=exc)
-            cached_pdf = None
+
+            context['cache_status'] = 'hit' if cached_pdf else 'miss'
+            _exam_pdf_log_event(context, 'EXAM_PDF_CACHE_RESULT')
+            workbook_bytes = None
+            if not cached_pdf:
+                try:
+                    _exam_pdf_set_stage(context, 'EXAM_PDF_STORAGE_OPEN')
+                    stored_file = source.file.open('rb')
+                except Exception as exc:
+                    return _exam_pdf_diagnostic_response(
+                        request, context, 'EXAM_PDF_STORAGE_UNAVAILABLE',
+                        'The examination timetable file is temporarily unavailable.', 503, exc,
+                    )
+                try:
+                    _exam_pdf_set_stage(context, 'EXAM_PDF_WORKBOOK_READ')
+                    with stored_file as workbook_file:
+                        workbook_bytes = workbook_file.read(MAX_UPLOAD_BYTES + 1)
+                except Exception as exc:
+                    return _exam_pdf_diagnostic_response(
+                        request, context, 'EXAM_PDF_WORKBOOK_READ_FAILED',
+                        'The examination timetable file could not be read.', 503, exc,
+                    )
 
         if cached_pdf:
             pdf_bytes = cached_pdf
         else:
+            _exam_pdf_set_stage(context, 'EXAM_PDF_WORKBOOK_VALIDATION')
+            if not isinstance(workbook_bytes, bytes):
+                return _exam_pdf_diagnostic_response(
+                    request, context, 'EXAM_PDF_WORKBOOK_INVALID_BYTES',
+                    'The examination timetable file could not be validated.', 422,
+                )
+            if len(workbook_bytes) > MAX_UPLOAD_BYTES:
+                return _exam_pdf_diagnostic_response(
+                    request, context, 'EXAM_PDF_WORKBOOK_TOO_LARGE',
+                    'The examination timetable file is too large to process.', 422,
+                )
             try:
                 timetable = extract_exam_timetable(
                     workbook_bytes, cohort,
