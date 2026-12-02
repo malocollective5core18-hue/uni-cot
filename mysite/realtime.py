@@ -46,6 +46,7 @@ CLOSE_LIMIT_REACHED = 4429
 
 _DEBOUNCE_LOCK = threading.Lock()
 _DEBOUNCE_TIMERS = {}
+REALTIME_PUBLISH_DEBOUNCE_SECONDS = 0.05
 
 
 def channel_group_name(tenant_key, resource):
@@ -257,7 +258,11 @@ def publish_changed(tenant_key, resource):
             key = (tenant_key, resource)
             if key in _DEBOUNCE_TIMERS:
                 return
-            timer = threading.Timer(0.3, _publish_debounced, args=(tenant_key, resource))
+            timer = threading.Timer(
+                REALTIME_PUBLISH_DEBOUNCE_SECONDS,
+                _publish_debounced,
+                args=(tenant_key, resource),
+            )
             timer.daemon = True
             _DEBOUNCE_TIMERS[key] = timer
             timer.start()

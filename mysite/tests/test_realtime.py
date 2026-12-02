@@ -268,6 +268,7 @@ class RealtimePublishingTests(TestCase):
                     publish_changed('tenantkey1234567890', 'groups')
                     publish_changed('tenantkey1234567890', 'groups')
             self.assertEqual(timer.call_count, 1)
+            self.assertEqual(timer.call_args.args[0], 0.05)
 
         with patch('mysite.realtime.resolve_ready_path_tenant_by_key', side_effect=RuntimeError('redis unavailable')):
             from mysite import realtime

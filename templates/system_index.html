@@ -6543,7 +6543,29 @@ async function submitAdminLogin() {
         tenant: null
       };
       const tenantPath = result?.session?.tenant?.path_base || '';
-      const tenantPrefix = /^\/t\/[a-z0-9-]+\/\d+\/[A-Za-z0-9]{20}$/i.test(tenantPath) ? tenantPath : tenantPathPrefix();
+      const tenantPrefix = /^\/t\/[a-z0-9-]+\/\d+\/[A-Za-z0-9]{20}$/i.test(tenantPath)
+        ? tenantPath
+        : tenantPathPrefix();
+      if (!tenantPrefix) {
+        throw new Error('Your password was accepted, but the tenant dashboard URL could not be confirmed. Please retry.');
+      }
+
+      // Confirm that the browser's session cookie reaches the tenant dashboard
+      // before navigating, otherwise the next page load can send the owner back
+      // to this login screen.
+      const sessionResponse = await fetch(`${tenantPrefix}/api/owner-admin-session/`, {
+        headers: { 'Accept': 'application/json' },
+        credentials: 'same-origin',
+        cache: 'no-store'
+      });
+      const sessionResult = await sessionResponse.json();
+      if (!sessionResponse.ok || sessionResult.authenticated !== true || !sessionResult.session) {
+        ownerAdminSessionState = { authenticated: false, owner: null, tenant: null };
+        throw new Error('Your password was accepted, but the dashboard session did not persist. Please retry.');
+      }
+      ownerAdminSessionState = sessionResult.session;
+      OWNER_ADMIN_AUTHENTICATED_ON_LOAD = true;
+
       closeAdminModal();
       if (pendingAdminTarget) {
         const targetUrl = getAdminTargetUrl(pendingAdminTarget, tenantPrefix);
@@ -6573,7 +6595,7 @@ async function submitAdminLogin() {
       }
     }
   } catch (error) {
-    passwordError.textContent = 'Unable to verify login. Please try again.';
+    passwordError.textContent = error?.message || 'Unable to verify login. Please try again.';
     passwordError.classList.add('show');
     document.getElementById('adminPassword').classList.add('error');
   } finally {
@@ -14660,13 +14682,9 @@ function startAutoRefresh() {
   startAllAutoRefresh();
 }
 
-// Start auto-refresh when page loads
-document.addEventListener('DOMContentLoaded', function() {
-  // Wait 1 second before starting auto-refresh to let initial load complete
-  setTimeout(() => {
-    startAllAutoRefresh();
-  }, 1000);
-});
+// Subscribe as soon as the page is ready so cross-device updates are not missed
+// during an artificial startup delay.
+document.addEventListener('DOMContentLoaded', startAllAutoRefresh);
 
 // Stop auto-refresh when page is hidden (tab switched or minimized)
 document.addEventListener('visibilitychange', function() {

@@ -2550,6 +2550,22 @@ class SharedRateLimitTests(CacheIsolationMixin, SimpleTestCase):
 
 
 class MemberPollingTemplateTests(SimpleTestCase):
+    def test_owner_login_confirms_tenant_session_before_redirecting(self):
+        system_source = (settings.BASE_DIR / 'templates/system_index.html').read_text()
+        login_flow = system_source[
+            system_source.index('async function submitAdminLogin()'):
+            system_source.index('// Debug function to check email status')
+        ]
+
+        self.assertIn("/api/owner-admin-session/", login_flow)
+        self.assertIn("sessionResult.authenticated !== true", login_flow)
+        self.assertLess(login_flow.index("sessionResult.authenticated !== true"), login_flow.index("navigateWithLoader(targetUrl"))
+
+    def test_public_live_updates_subscribe_without_extra_startup_wait(self):
+        system_source = (settings.BASE_DIR / 'templates/system_index.html').read_text()
+        self.assertIn("document.addEventListener('DOMContentLoaded', startAllAutoRefresh);", system_source)
+        self.assertNotIn('Wait 1 second before starting auto-refresh', system_source)
+
     def test_member_pollers_are_tenant_safe_and_back_off_on_access_errors(self):
         groups_source = (settings.BASE_DIR / 'templates/groups.html').read_text()
         system_source = (settings.BASE_DIR / 'templates/system_index.html').read_text()
