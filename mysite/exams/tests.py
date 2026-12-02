@@ -147,6 +147,30 @@ class ExamWorkbookServiceTests(SimpleTestCase):
         self.assertTrue(timetable.days[0].cells[1].blocked)
         self.assertEqual(timetable.days[1].cells[0].course, '')
 
+    def test_grid_course_code_matches_unique_section_when_class_size_suffix_changed(self):
+        workbook = make_grid_workbook(cohort='CICT (148)')
+        timetable = extract_exam_timetable(workbook, 'CICT (140)')
+        self.assertEqual(timetable.cohort, 'CICT (148)')
+        self.assertEqual(timetable.days[0].cells[2].course, 'AEU 08101 Automobile Design')
+
+    def test_changed_class_size_is_ambiguous_when_multiple_sections_share_course_code(self):
+        workbook = make_exam_workbook([
+            ('CICT 148', [
+                ['NATIONAL INSTITUTE OF TRANSPORT TEST TIMETABLE'],
+                [None, 'CICT (148)'],
+                [None, '07:00-08:00', '08:00-08:30', '08:30-09:30', '09:30-10:00'],
+                ['Monday 01/12/2026', '---', '-X-', 'AEU 08101 Automobile Design', '---'],
+            ]),
+            ('CICT 150', [
+                ['NATIONAL INSTITUTE OF TRANSPORT TEST TIMETABLE'],
+                [None, 'CICT (150)'],
+                [None, '07:00-08:00', '08:00-08:30', '08:30-09:30', '09:30-10:00'],
+                ['Monday 01/12/2026', '---', '-X-', 'AEU 08102 Engine Management', '---'],
+            ]),
+        ])
+        with self.assertRaises(ExamCohortAmbiguous):
+            extract_exam_timetable(workbook, 'CICT (140)')
+
     def test_grid_cohort_in_first_column_is_discovered_and_selected(self):
         workbook = make_exam_workbook([('Sheet1', [
             ['National Institute of Transport'],

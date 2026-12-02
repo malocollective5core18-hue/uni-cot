@@ -1247,10 +1247,20 @@ def api_owner_timetable_configuration(request, *args, **kwargs):
                     'The timetable source changed before publication. Refresh the course list; your previous configuration is unchanged.',
                     409, source_version=locked_source,
                 )
-            state_row, _created = TenantTimetableState.objects.select_for_update().get_or_create(
-                pk=1, defaults={'revision': 0},
+            state_row, state_created = TenantTimetableState.objects.select_for_update().get_or_create(
+                pk=1, defaults={'revision': 1},
             )
-            if state_row.revision != expected_revision:
+            if state_created:
+                if expected_revision != 0:
+                    return _timetable_diagnostic_response(
+                        request, 'save_and_publish', 'REVISION_CONFLICT',
+                        'Another timetable change was saved. Refresh the configuration and try again; the previous timetable is unchanged.',
+                        409, source_version=source_version,
+                    )
+                # Revision zero represents the absent row in GET responses. Keep
+                # the inserted row constraint-safe, then advance it to revision 1.
+                state_row.revision = 0
+            elif state_row.revision != expected_revision:
                 return _timetable_diagnostic_response(
                     request, 'save_and_publish', 'REVISION_CONFLICT',
                     'Another timetable change was saved. Refresh the configuration and try again; the previous timetable is unchanged.',
@@ -1647,11 +1657,21 @@ def api_timetable_state(request, *args, **kwargs):
         'sourceVersion': source_version,
     }
     with transaction.atomic():
-        state_row, _created = TenantTimetableState.objects.select_for_update().get_or_create(
+        state_row, state_created = TenantTimetableState.objects.select_for_update().get_or_create(
             pk=1,
-            defaults={'revision': 0},
+            defaults={'revision': 1},
         )
-        if expected_revision is not None and state_row.revision != expected_revision:
+        if state_created:
+            if expected_revision not in (None, 0):
+                return JsonResponse({
+                    'success': False,
+                    'error': 'Another administrator saved a newer timetable. Reload before saving again.',
+                    'revision': state_row.revision,
+                }, status=409)
+            # An absent row is exposed as revision zero, but persisted rows must
+            # satisfy the tenant schema's revision >= 1 constraint.
+            state_row.revision = 0
+        elif expected_revision is not None and state_row.revision != expected_revision:
             return JsonResponse({
                 'success': False,
                 'error': 'Another administrator saved a newer timetable. Reload before saving again.',

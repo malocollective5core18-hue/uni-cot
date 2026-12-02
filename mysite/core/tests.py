@@ -3109,6 +3109,53 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
         self.assertEqual(saved.state['schedules'][0]['cohort'], 'CICT (65)')
         self.assertEqual(len(saved.state['schedules']), 1)
 
+    def test_first_owner_course_publication_respects_positive_revision_constraint(self):
+        source, _indexed = self._owner_course_catalogue_fixture()
+        indexed = {'institution_title': 'NIT', 'courses': [
+            {'cohort': 'CICT (65)', 'code': 'ITT 05108', 'title': 'Computer Maintenance',
+             'schedules': [{'id': 's1', 'cohort': 'CICT (65)', 'code': 'ITT 05108',
+                            'title': 'Computer Maintenance', 'day': 'Wednesday', 'startSlot': 4,
+                            'duration': 2, 'venue': 'Lab 1'}]},
+            {'cohort': 'CICT (65)', 'code': 'ITT 05109', 'title': 'Computer Networking',
+             'schedules': [{'id': 's2', 'cohort': 'CICT (65)', 'code': 'ITT 05109',
+                            'title': 'Computer Networking', 'day': 'Thursday', 'startSlot': 2,
+                            'duration': 2, 'venue': 'Lab 2'}]},
+        ]}
+        with schema_context('public'):
+            FounderTimetableSource.objects.update_or_create(
+                pk=1,
+                defaults={'file': 'system/timetables/students.xlsx', 'original_filename': 'students.xlsx', 'version': 6},
+            )
+        with schema_context(self.tenant.schema_name):
+            TenantTimetableState.objects.filter(pk=1).delete()
+            # Production tenant schemas require revision >= 1. This catches the
+            # former first-save INSERT that attempted to persist revision zero.
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    'ALTER TABLE "core_tenanttimetablestate" '
+                    'ADD CONSTRAINT "test_timetable_revision_min_one" CHECK (revision >= 1)'
+                )
+        request = RequestFactory().put(
+            '/api/timetable/configuration/',
+            data=json.dumps({'cohort': 'CICT (65)', 'source_version': 6, 'expected_revision': 0}),
+            content_type='application/json',
+        )
+        request.tenant = self.tenant
+        request.session = {'service_user': {'user_type': 'owner', 'owner_id': self.owner.id}}
+        with patch('service.views._has_owner_admin_access', return_value=True), patch.object(
+            views, '_read_owner_course_catalogue', return_value=(source, indexed),
+        ), schema_context(self.tenant.schema_name):
+            with self.assertNumQueries(4):
+                response = views.api_owner_timetable_configuration(request)
+            saved = TenantTimetableState.objects.get(pk=1)
+        payload = json.loads(response.content)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(payload['revision'], 1)
+        self.assertEqual(payload['schedule_count'], 2)
+        self.assertEqual(saved.revision, 1)
+        self.assertEqual(len(saved.state['configured_course']['modules']), 2)
+        self.assertEqual(len(saved.state['schedules']), 2)
+
     def test_owner_course_catalogue_failures_return_unique_error_ids(self):
         errors = []
         for _ in range(2):
@@ -3151,6 +3198,14 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
             with assert_application_queries(self, application_queries=4, schema_switches=4):
                 unchanged = views.api_timetable_state(request)
         self.assertEqual(unchanged.status_code, 304)
+
+        with schema_context(self.tenant.schema_name):
+            self.assertFalse(TenantTimetableState.objects.filter(pk=1).exists())
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    'ALTER TABLE "core_tenanttimetablestate" '
+                    'ADD CONSTRAINT "test_timetable_revision_min_one" CHECK (revision >= 1)'
+                )
 
         request = RequestFactory().put(
             '/api/timetable/state/',

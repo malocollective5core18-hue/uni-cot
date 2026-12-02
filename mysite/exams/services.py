@@ -388,12 +388,14 @@ def _resolve_target(cohort, candidates):
     exact = [label for label in labels if label == target]
     if exact:
         return exact[0]
-    if re.search(r'\(\s*\d+\s*\)$', target):
-        raise ExamCohortNotFound(f'No examination timetable section matches cohort {cohort}.')
     target_base = normalize_cohort(target)
     same_base = [label for label in labels if normalize_cohort(label) == target_base]
     if len(same_base) == 1:
         return same_base[0]
+    if len(same_base) > 1:
+        raise ExamCohortAmbiguous(
+            f'The cohort {cohort} matches multiple examination sections: {", ".join(same_base)}.'
+        )
     related_sections = [
         label for label in labels
         if label.startswith(target + ' ') or normalize_cohort(label).startswith(target_base + ' ')
