@@ -71,6 +71,17 @@ def capture_queries():
 
 
 class ExamWorkbookServiceTests(SimpleTestCase):
+    def test_exam_extraction_reports_distinct_diagnostic_stages(self):
+        workbook = make_exam_workbook([('Examinations', [
+            ['Programme', 'Date', 'Time', 'Course Code', 'Course Name', 'Venue'],
+            ['BAE (65)', '2026-12-01', '09:00 - 11:00', 'AEU 08101', 'Automobile Design', 'Hall A'],
+        ])])
+        stages = []
+        extract_exam_timetable(workbook, 'BAE (65)', diagnostic_callback=stages.append)
+        self.assertIn('EXAM_PDF_WORKBOOK_VALIDATION', stages)
+        self.assertIn('EXAM_PDF_COURSE_MATCHING', stages)
+        self.assertIn('EXAM_PDF_EXAM_EXTRACTION', stages)
+
     def test_cohort_normalization_handles_case_punctuation_spaces_and_counts(self):
         self.assertEqual(normalize_cohort('  batf-stream   a (200) '), 'BATF STREAM A')
         self.assertEqual(normalize_cohort('B.A.E (65)'), 'BAE')
@@ -307,6 +318,25 @@ class ExamApiTests(SimpleTestCase):
             'api_demo_exam_timetable_pdf',
         )
 
+    def test_exam_pdf_request_id_is_server_generated_and_client_id_is_strictly_validated(self):
+        request = self.factory.get(
+            '/api/timetable/exam-pdf/test1/',
+            HTTP_X_CLIENT_REQUEST_ID='UNI-EXAM-CLIENT-bad/request',
+        )
+        context = views._exam_pdf_request_context(request, 'test1')
+        self.assertRegex(context['request_id'], r'^EXAM-PDF-[0-9a-f-]{36}$')
+        self.assertIsNone(context['client_request_id'])
+
+        request = self.factory.get(
+            '/api/timetable/exam-pdf/test1/',
+            HTTP_X_CLIENT_REQUEST_ID='UNI-EXAM-CLIENT-75df96df-bf2b-49c5-a3c5-1243ba67c4d9',
+        )
+        context = views._exam_pdf_request_context(request, 'test1')
+        self.assertEqual(
+            context['client_request_id'],
+            'UNI-EXAM-CLIENT-75df96df-bf2b-49c5-a3c5-1243ba67c4d9',
+        )
+
     def test_public_demo_pdf_uses_fixed_bae65_source_sample_without_database_queries(self):
         sample = views._demo_test1_timetable()
         self.assertEqual(len(sample.days), 9)
@@ -435,10 +465,13 @@ class ExamApiTests(SimpleTestCase):
             'state': {'cohort': 'BAE (65)'}
         }
         file_obj = SimpleNamespace(open=Mock(return_value=__import__('contextlib').nullcontext(BytesIO(workbook))))
-        source = SimpleNamespace(file=file_obj, version=3)
+        source = SimpleNamespace(file=file_obj, version=3, pk=17)
         source_manager = Mock()
         source_manager.filter.return_value.first.return_value = source
-        request = self.factory.get('/api/timetable/exam-pdf/test1/')
+        client_request_id = 'UNI-EXAM-CLIENT-75df96df-bf2b-49c5-a3c5-1243ba67c4d9'
+        request = self.factory.get(
+            '/api/timetable/exam-pdf/test1/', HTTP_X_CLIENT_REQUEST_ID=client_request_id,
+        )
         request.tenant = SimpleNamespace(schema_name='tenant_a')
         with capture_queries() as queries, patch.object(views, 'schema_context', return_value=nullcontext()), patch.object(
             views.TenantTimetableState, 'objects', tenant_state_manager
@@ -450,6 +483,8 @@ class ExamApiTests(SimpleTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.content.startswith(b'%PDF-'))
         self.assertEqual(response['Content-Type'], 'application/pdf')
+        self.assertRegex(response['X-Exam-PDF-Request-ID'], r'^EXAM-PDF-[0-9a-f-]{36}$')
+        self.assertEqual(response['X-Client-Request-ID'], client_request_id)
         self.assertIn('BAE_TEST1_v3.pdf', response['Content-Disposition'])
         tenant_state_manager.filter.assert_called_once_with(pk=1)
 
@@ -489,28 +524,36 @@ class ExamApiTests(SimpleTestCase):
             'state': {'cohort': 'BAE (65)'}
         }
         source = SimpleNamespace(
-            file=SimpleNamespace(open=Mock(side_effect=OSError('private read failed'))), version=9,
+            file=SimpleNamespace(open=Mock(side_effect=OSError('private read failed'))), version=9, pk=91,
         )
         source_manager = Mock()
         source_manager.filter.return_value.first.return_value = source
         request = self.factory.get(
-            '/api/timetable/exam-pdf/test1/', HTTP_X_CLIENT_REQUEST_ID='client-pdf-42'
+            '/api/timetable/exam-pdf/test1/',
+            HTTP_X_CLIENT_REQUEST_ID='UNI-EXAM-CLIENT-75df96df-bf2b-49c5-a3c5-1243ba67c4d9',
         )
         request.tenant = SimpleNamespace(schema_name='tenant_bcit')
         with capture_queries() as queries, patch.object(views, 'schema_context', return_value=nullcontext()), patch.object(
             views.TenantTimetableState, 'objects', tenant_state_manager
         ), patch.object(FounderExamTimetableSource, 'objects', source_manager), self.assertLogs(
-            views.logger, level='ERROR'
+            views.pdf_logger, level='ERROR'
         ) as logs:
             response = views.api_tenant_exam_timetable_pdf(request, 'test1')
         self.assertEqual(len(queries), 0)
         payload = json.loads(response.content)
         self.assertEqual(response.status_code, 503)
-        self.assertEqual(payload['client_request_id'], 'client-pdf-42')
-        self.assertRegex(payload['error_id'], r'^UNI-EXAM-\d{8}-[A-F0-9]{32}$')
+        self.assertEqual(payload['client_request_id'], 'UNI-EXAM-CLIENT-75df96df-bf2b-49c5-a3c5-1243ba67c4d9')
+        self.assertRegex(payload['request_id'], r'^EXAM-PDF-[0-9a-f-]{36}$')
+        self.assertEqual(payload['stage'], 'EXAM_PDF_STORAGE_OPEN')
         self.assertEqual(response['X-Error-ID'], payload['error_id'])
+        self.assertEqual(response['X-Exam-PDF-Request-ID'], payload['request_id'])
+        self.assertTrue(all(f"request_id={payload['request_id']}" in line for line in logs.output))
         self.assertIn('tenant_bcit', logs.output[0])
         self.assertIn('OSError', logs.output[0])
+        self.assertIn('source_version=9', logs.output[0])
+        self.assertIn('source_id=91', logs.output[0])
+        self.assertIn('Traceback', logs.output[0])
+        self.assertNotIn('private read failed', logs.output[0])
 
     def test_unexpected_exam_parse_exception_returns_correlated_json_500(self):
         tenant_state_manager = Mock()
@@ -529,16 +572,19 @@ class ExamApiTests(SimpleTestCase):
             views.TenantTimetableState, 'objects', tenant_state_manager
         ), patch.object(FounderExamTimetableSource, 'objects', source_manager), patch.object(
             views.cache, 'get', return_value=None
-        ), patch.object(views, 'extract_exam_timetable', side_effect=RuntimeError('unexpected parser failure')), self.assertLogs(
-            views.logger, level='ERROR'
+        ), patch.object(views, 'build_exam_pdf', side_effect=RuntimeError('private parser detail')), self.assertLogs(
+            views.pdf_logger, level='ERROR'
         ) as logs:
             response = views.api_tenant_exam_timetable_pdf(request, 'test1')
         self.assertEqual(len(queries), 0)
         payload = json.loads(response.content)
         self.assertEqual(response.status_code, 500)
-        self.assertEqual(payload['operation'], 'workbook_parse_and_pdf_render')
+        self.assertEqual(payload['stage'], 'EXAM_PDF_RENDERING')
         self.assertEqual(response['X-Error-ID'], payload['error_id'])
-        self.assertNotIn('unexpected parser failure', response.content.decode())
+        self.assertNotIn('private parser detail', response.content.decode())
+        self.assertNotIn('private parser detail', logs.output[0])
+        self.assertIn('source_version=11', logs.output[0])
+        self.assertIn('Traceback', logs.output[0])
         self.assertIn('RuntimeError', logs.output[0])
 
     def test_exam_pdf_cache_failures_do_not_block_pdf_generation(self):
@@ -565,6 +611,38 @@ class ExamApiTests(SimpleTestCase):
         self.assertEqual(len(queries), 0)
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.content.startswith(b'%PDF-'))
+
+    def test_unexpected_response_construction_failure_gets_safe_json_and_traceback(self):
+        workbook = make_exam_workbook([('Examinations', [
+            ['Programme', 'Date', 'Time', 'Course Code', 'Course Name', 'Venue'],
+            ['BAE (65)', '2026-12-01', '09:00 - 11:00', 'AEU 08101', 'Automobile Design', 'Hall A'],
+        ])])
+        tenant_state_manager = Mock()
+        tenant_state_manager.filter.return_value.values.return_value.first.return_value = {
+            'state': {'cohort': 'BAE (65)'}
+        }
+        source_manager = Mock()
+        source_manager.filter.return_value.first.return_value = SimpleNamespace(
+            file=SimpleNamespace(open=Mock(return_value=nullcontext(BytesIO(workbook)))), version=12, pk=101,
+        )
+        request = self.factory.get('/api/timetable/exam-pdf/test1/')
+        request.tenant = SimpleNamespace(schema_name='tenant_bcit')
+        with capture_queries() as queries, patch.object(views, 'schema_context', return_value=nullcontext()), patch.object(
+            views.TenantTimetableState, 'objects', tenant_state_manager
+        ), patch.object(FounderExamTimetableSource, 'objects', source_manager), patch.object(
+            views.cache, 'get', return_value=b'%PDF-cached'
+        ), patch.object(views, '_safe_download_name', side_effect=RuntimeError('private response detail')), self.assertLogs(
+            views.pdf_logger, level='ERROR'
+        ) as logs:
+            response = views.api_tenant_exam_timetable_pdf(request, 'test1')
+        self.assertEqual(len(queries), 0)
+        payload = json.loads(response.content)
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(payload['stage'], 'EXAM_PDF_RESPONSE')
+        self.assertEqual(response['X-Exam-PDF-Request-ID'], payload['request_id'])
+        self.assertNotIn('private response detail', response.content.decode())
+        self.assertNotIn('private response detail', logs.output[0])
+        self.assertIn('Traceback', logs.output[0])
 
     def test_missing_exam_source_returns_controlled_404(self):
         tenant_state_manager = Mock()

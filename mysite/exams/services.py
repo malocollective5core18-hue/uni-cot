@@ -245,10 +245,14 @@ def _find_grid_sections(file_bytes):
     return sections
 
 
-def extract_exam_timetable(file_bytes, cohort):
+def extract_exam_timetable(file_bytes, cohort, diagnostic_callback=None):
     """Extract either the workbook's timetable grid or its row-oriented exam table."""
+    if diagnostic_callback:
+        diagnostic_callback('EXAM_PDF_WORKBOOK_VALIDATION')
     sections = _find_grid_sections(file_bytes)
     if sections:
+        if diagnostic_callback:
+            diagnostic_callback('EXAM_PDF_COURSE_MATCHING')
         selected_label = _resolve_target(cohort, [section['cohort'] for section in sections])
         matches = [section for section in sections if _cohort_identity(section['cohort']) == selected_label]
         if len(matches) != 1:
@@ -256,11 +260,13 @@ def extract_exam_timetable(file_bytes, cohort):
                 f'The cohort {cohort} appears in multiple examination timetable sections.'
             )
         section = matches[0]
+        if diagnostic_callback:
+            diagnostic_callback('EXAM_PDF_EXAM_EXTRACTION')
         return ExamGrid(
             title=section['title'], cohort=section['cohort'],
             time_slots=section['time_slots'], days=section['days'],
         )
-    return extract_cohort_records(file_bytes, cohort)
+    return extract_cohort_records(file_bytes, cohort, diagnostic_callback=diagnostic_callback)
 
 
 def _expanded_rows(sheet):
@@ -367,8 +373,10 @@ def _time_values(row, columns, row_number):
     return _parse_time(match.group(1), row_number), _parse_time(match.group(2), row_number)
 
 
-def extract_cohort_records(file_bytes, cohort):
+def extract_cohort_records(file_bytes, cohort, diagnostic_callback=None):
     """Extract strict row-oriented tables with a cohort column or cohort sheet."""
+    if diagnostic_callback:
+        diagnostic_callback('EXAM_PDF_WORKBOOK_VALIDATION')
     workbook = _load_exam_workbook(file_bytes)
     tables = [(sheet, _expanded_rows(sheet), _find_header_rows(sheet)) for sheet in workbook.worksheets]
     candidates = []
@@ -381,7 +389,11 @@ def extract_cohort_records(file_bytes, cohort):
                     for row in rows
                     if columns['cohort'] < len(row) and _cell_text(row[columns['cohort']])
                 )
+    if diagnostic_callback:
+        diagnostic_callback('EXAM_PDF_COURSE_MATCHING')
     selected = _resolve_target(cohort, candidates)
+    if diagnostic_callback:
+        diagnostic_callback('EXAM_PDF_EXAM_EXTRACTION')
     records = []
     for sheet, rows, headers in tables:
         title_match = _sheet_cohort(sheet.title) == selected

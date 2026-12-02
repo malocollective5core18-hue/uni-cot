@@ -1,5 +1,6 @@
 import logging
 import re
+import time
 from pathlib import Path
 from uuid import uuid4
 
@@ -31,6 +32,7 @@ from .services import (
 
 
 logger = logging.getLogger(__name__)
+pdf_logger = logging.getLogger('mysite.exams.pdf')
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 EXAM_TYPES = {key for key, _label in FounderExamTimetableSource.TYPE_CHOICES}
 EXAM_LABELS = dict(FounderExamTimetableSource.TYPE_CHOICES)
@@ -199,133 +201,281 @@ def _safe_download_name(cohort, exam_type, version):
     return f'{stem}.pdf'
 
 
-def _exam_pdf_diagnostic_response(request, *, schema_name, exam_type, operation,
-                                  message, status, exception=None, source_version=None):
-    """Return a safe, correlated JSON error and retain the traceback in server logs."""
-    created = timezone.now()
-    error_id = f'UNI-EXAM-{created:%Y%m%d}-{uuid4().hex.upper()}'
-    supplied_request_id = str(request.headers.get('X-Client-Request-ID', '') or '').strip()
-    client_request_id = supplied_request_id if re.fullmatch(r'[A-Za-z0-9._:-]{1,100}', supplied_request_id) else None
-    context = {
-        'error_id': error_id,
+_EXAM_CLIENT_REQUEST_ID_RE = re.compile(
+    r'^UNI-EXAM-CLIENT-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+)
+
+
+class _SanitizedExamPDFException(Exception):
+    """Use original traceback frames without writing potentially sensitive exception text."""
+
+
+def _exam_pdf_request_context(request, exam_type):
+    try:
+        supplied = str(request.headers.get('X-Client-Request-ID', '') or '').strip()
+    except Exception:
+        supplied = ''
+    client_request_id = supplied if _EXAM_CLIENT_REQUEST_ID_RE.fullmatch(supplied) else None
+    try:
+        tenant_schema = getattr(getattr(request, 'tenant', None), 'schema_name', None)
+    except Exception:
+        tenant_schema = None
+    return {
+        'request_id': f'EXAM-PDF-{uuid4()}',
         'client_request_id': client_request_id,
-        'operation': operation,
-        'tenant_schema': schema_name,
+        'stage': 'EXAM_PDF_REQUEST_RECEIVED',
+        'tenant_schema': tenant_schema,
         'exam_type': exam_type,
-        'source_version': source_version,
-        'exception_type': type(exception).__name__ if exception else None,
+        'source_id': None,
+        'source_version': None,
+        'started_at': time.monotonic(),
     }
+
+
+def _exam_pdf_log_event(context, event, *, status='-', exception=None):
+    component = {
+        'EXAM_PDF_REQUEST_RECEIVED': 'django_request',
+        'EXAM_PDF_TENANT_RESOLUTION': 'django_tenants',
+        'EXAM_PDF_TENANT_STATE': 'postgres',
+        'EXAM_PDF_COHORT_VALIDATION': 'tenant_timetable_state',
+        'EXAM_PDF_SCHEMA_SWITCH': 'django_tenants',
+        'EXAM_PDF_SOURCE_LOOKUP': 'postgres',
+        'EXAM_PDF_STORAGE_OPEN': 'cloudinary_storage',
+        'EXAM_PDF_WORKBOOK_READ': 'cloudinary_storage',
+        'EXAM_PDF_WORKBOOK_VALIDATION': 'openpyxl',
+        'EXAM_PDF_COURSE_MATCHING': 'exam_workbook_parser',
+        'EXAM_PDF_EXAM_EXTRACTION': 'exam_workbook_parser',
+        'EXAM_PDF_RENDERING': 'reportlab',
+        'EXAM_PDF_CACHE': 'django_cache',
+        'EXAM_PDF_RESPONSE': 'django_http',
+    }.get(context['stage'], 'exam_pdf_api')
+    fields = {
+        'request_id': context['request_id'],
+        'client_request_id': context['client_request_id'] or '-',
+        'stage': context['stage'],
+        'component': component,
+        'error_code': context.get('error_code') or '-',
+        'tenant_schema': context['tenant_schema'] or '-',
+        'exam_type': context['exam_type'],
+        'source_id': context['source_id'] if context['source_id'] is not None else '-',
+        'source_version': context['source_version'] if context['source_version'] is not None else '-',
+        'elapsed_ms': max(0, int((time.monotonic() - context['started_at']) * 1000)),
+        'http_status': status,
+        'exception_type': type(exception).__name__ if exception else '-',
+    }
+    message = f'{event} ' + ' '.join(f'{key}={value}' for key, value in fields.items())
+    extra = {f'exam_pdf_{key}': value for key, value in fields.items()}
     if exception:
-        logger.exception('Examination PDF request failed: %s', context)
+        safe_exception = _SanitizedExamPDFException(
+            f'{type(exception).__name__} (exception message redacted)'
+        )
+        try:
+            raise safe_exception.with_traceback(exception.__traceback__) from None
+        except _SanitizedExamPDFException:
+            pdf_logger.exception(message, extra=extra)
+    elif event == 'EXAM_PDF_FAILURE':
+        pdf_logger.error(message, extra=extra)
+    elif event.endswith('_FAILURE'):
+        pdf_logger.warning(message, extra=extra)
     else:
-        logger.warning('Examination PDF request failed: %s', context)
+        pdf_logger.info(message, extra=extra)
+
+
+def _exam_pdf_set_stage(context, stage):
+    context['stage'] = stage
+    _exam_pdf_log_event(context, 'EXAM_PDF_STAGE')
+
+
+def _exam_pdf_diagnostic_response(request, context, error_code, message, status, exception=None):
+    context['error_code'] = error_code
+    _exam_pdf_log_event(context, 'EXAM_PDF_FAILURE', status=status, exception=exception)
+    diagnostic = {
+        'code': error_code,
+        'message': message,
+        'request_id': context['request_id'],
+        'client_request_id': context['client_request_id'],
+        'stage': context['stage'],
+    }
     response = JsonResponse({
         'success': False,
-        'error': message,
-        'error_id': error_id,
-        'error_code': 'EXAM_PDF_REQUEST_FAILED',
-        'operation': operation,
-        'client_request_id': client_request_id,
+        'error': message,  # Retain the existing string shape for older clients.
+        'error_code': error_code,
+        'error_id': context['request_id'],  # Backward-compatible diagnostic alias.
+        'request_id': context['request_id'],
+        'client_request_id': context['client_request_id'],
+        'stage': context['stage'],
+        'diagnostic': diagnostic,
     }, status=status)
-    response['X-Error-ID'] = error_id
-    if client_request_id:
-        response['X-Client-Request-ID'] = client_request_id
+    response['X-Exam-PDF-Request-ID'] = context['request_id']
+    response['X-Error-ID'] = context['request_id']
+    if context['client_request_id']:
+        response['X-Client-Request-ID'] = context['client_request_id']
     response['Cache-Control'] = 'private, no-store'
     return response
 
 
+def exam_pdf_unhandled_server_error(request):
+    """JSON fallback for PDF-path errors outside the view; Django supplies no exception here."""
+    match = re.search(r'/api/timetable/exam-pdf/(test1|test2|ue)/', request.path or '')
+    context = _exam_pdf_request_context(request, match.group(1) if match else 'unknown')
+    context['stage'] = 'EXAM_PDF_TENANT_RESOLUTION'
+    return _exam_pdf_diagnostic_response(
+        request, context, 'UNHANDLED_EXAM_PDF_SERVER_ERROR',
+        'The examination timetable could not be generated. Share the request ID with support.', 500,
+    )
+
+
 @require_http_methods(['GET'])
 def api_tenant_exam_timetable_pdf(request, exam_type):
+    context = _exam_pdf_request_context(request, exam_type)
+    _exam_pdf_log_event(context, 'EXAM_PDF_REQUEST_RECEIVED')
     if exam_type not in EXAM_TYPES:
-        return JsonResponse({'success': False, 'error': 'Unknown examination timetable type.'}, status=404)
-    tenant = getattr(request, 'tenant', None)
-    schema_name = getattr(tenant, 'schema_name', None)
-    if not schema_name or schema_name in {'public', ''}:
-        return JsonResponse({'success': False, 'error': 'A tenant timetable is required.'}, status=400)
+        return _exam_pdf_diagnostic_response(
+            request, context, 'EXAM_PDF_INVALID_TYPE', 'Unknown examination timetable type.', 404,
+        )
 
-    operation = 'tenant_timetable_state'
-    version = None
+    _exam_pdf_set_stage(context, 'EXAM_PDF_TENANT_RESOLUTION')
     try:
+        tenant = getattr(request, 'tenant', None)
+        schema_name = getattr(tenant, 'schema_name', None)
+    except Exception as exc:
+        return _exam_pdf_diagnostic_response(
+            request, context, 'EXAM_PDF_TENANT_RESOLUTION_FAILED',
+            'The tenant timetable could not be resolved.', 500, exc,
+        )
+    context['tenant_schema'] = schema_name
+    if not schema_name or schema_name in {'public', ''}:
+        return _exam_pdf_diagnostic_response(
+            request, context, 'EXAM_PDF_TENANT_REQUIRED', 'A tenant timetable is required.', 400,
+        )
+
+    try:
+        _exam_pdf_set_stage(context, 'EXAM_PDF_TENANT_STATE')
         with schema_context(schema_name):
             tenant_state = TenantTimetableState.objects.filter(pk=1).values('state').first()
         state = tenant_state.get('state') if tenant_state else None
+
+        _exam_pdf_set_stage(context, 'EXAM_PDF_COHORT_VALIDATION')
         cohort = state.get('cohort') if isinstance(state, dict) else None
         if not isinstance(cohort, str) or not normalize_cohort(cohort):
-            return JsonResponse({'success': False, 'error': 'This tenant has not saved a timetable cohort.'}, status=400)
+            return _exam_pdf_diagnostic_response(
+                request, context, 'EXAM_PDF_COHORT_MISSING',
+                'This tenant has not saved a timetable cohort.', 400,
+            )
 
-        operation = 'public_exam_source_lookup'
+        _exam_pdf_set_stage(context, 'EXAM_PDF_SCHEMA_SWITCH')
+        _exam_pdf_set_stage(context, 'EXAM_PDF_SOURCE_LOOKUP')
         with schema_context('public'):
             source = FounderExamTimetableSource.objects.filter(type=exam_type).first()
             if not source or not source.file:
-                return JsonResponse({'success': False, 'error': f'No {EXAM_LABELS[exam_type]} timetable has been uploaded.'}, status=404)
-            version = source.version
+                return _exam_pdf_diagnostic_response(
+                    request, context, 'EXAM_PDF_SOURCE_MISSING',
+                    f'No {EXAM_LABELS[exam_type]} timetable has been uploaded.', 404,
+                )
+            context['source_id'] = getattr(source, 'pk', None)
+            context['source_version'] = getattr(source, 'version', None)
             try:
-                operation = 'private_workbook_read'
-                with source.file.open('rb') as stored_file:
-                    workbook_bytes = stored_file.read(MAX_UPLOAD_BYTES + 1)
+                _exam_pdf_set_stage(context, 'EXAM_PDF_STORAGE_OPEN')
+                stored_file = source.file.open('rb')
             except Exception as exc:
                 return _exam_pdf_diagnostic_response(
-                    request, schema_name=schema_name, exam_type=exam_type,
-                    operation=operation, message='The examination timetable file is unavailable.',
-                    status=503, exception=exc, source_version=version,
+                    request, context, 'EXAM_PDF_STORAGE_UNAVAILABLE',
+                    'The examination timetable file is temporarily unavailable.', 503, exc,
+                )
+            try:
+                _exam_pdf_set_stage(context, 'EXAM_PDF_WORKBOOK_READ')
+                with stored_file as workbook_file:
+                    workbook_bytes = workbook_file.read(MAX_UPLOAD_BYTES + 1)
+            except Exception as exc:
+                return _exam_pdf_diagnostic_response(
+                    request, context, 'EXAM_PDF_WORKBOOK_READ_FAILED',
+                    'The examination timetable file could not be read.', 503, exc,
                 )
 
+        _exam_pdf_set_stage(context, 'EXAM_PDF_WORKBOOK_VALIDATION')
+        if not isinstance(workbook_bytes, bytes):
+            return _exam_pdf_diagnostic_response(
+                request, context, 'EXAM_PDF_WORKBOOK_INVALID_BYTES',
+                'The examination timetable file could not be validated.', 422,
+            )
         if len(workbook_bytes) > MAX_UPLOAD_BYTES:
-            return JsonResponse({'success': False, 'error': 'The examination timetable file is too large to process.'}, status=422)
-        cache_key = f'exam-pdf:{exam_type}:{version}:{normalize_cohort(cohort)}'
+            return _exam_pdf_diagnostic_response(
+                request, context, 'EXAM_PDF_WORKBOOK_TOO_LARGE',
+                'The examination timetable file is too large to process.', 422,
+            )
+
+        cache_key = f"exam-pdf:{exam_type}:{context['source_version']}:{normalize_cohort(cohort)}"
+        _exam_pdf_set_stage(context, 'EXAM_PDF_CACHE')
         try:
             cached_pdf = cache.get(cache_key)
-        except Exception:
-            logger.warning(
-                'Exam PDF cache lookup failed type=%s version=%s tenant_schema=%s',
-                exam_type, version, schema_name, exc_info=True,
-            )
+            if cached_pdf and (not isinstance(cached_pdf, bytes) or not cached_pdf.startswith(b'%PDF-')):
+                _exam_pdf_log_event(context, 'EXAM_PDF_CACHE_FAILURE', status='fallback')
+                cached_pdf = None
+        except Exception as exc:
+            _exam_pdf_log_event(context, 'EXAM_PDF_CACHE_FAILURE', exception=exc)
             cached_pdf = None
+
         if cached_pdf:
             pdf_bytes = cached_pdf
         else:
             try:
-                operation = 'workbook_parse_and_pdf_render'
-                timetable = extract_exam_timetable(workbook_bytes, cohort)
+                timetable = extract_exam_timetable(
+                    workbook_bytes, cohort,
+                    diagnostic_callback=lambda stage: _exam_pdf_set_stage(context, stage),
+                )
                 if isinstance(timetable, ExamGrid):
-                    pdf_bytes = build_exam_grid_pdf(timetable, exam_type, version)
+                    _exam_pdf_set_stage(context, 'EXAM_PDF_RENDERING')
+                    pdf_bytes = build_exam_grid_pdf(timetable, exam_type, context['source_version'])
                 else:
-                    pdf_bytes = build_exam_pdf(timetable, cohort, exam_type, version)
+                    _exam_pdf_set_stage(context, 'EXAM_PDF_RENDERING')
+                    pdf_bytes = build_exam_pdf(timetable, cohort, exam_type, context['source_version'])
             except ExamCohortNotFound as exc:
-                return JsonResponse({'success': False, 'error': str(exc)}, status=404)
+                return _exam_pdf_diagnostic_response(
+                    request, context, 'EXAM_PDF_COHORT_NOT_FOUND', str(exc), 404,
+                )
             except ExamCohortAmbiguous as exc:
-                logger.warning('Ambiguous exam cohort match type=%s cohort=%r: %s', exam_type, cohort, exc)
-                return JsonResponse({'success': False, 'error': str(exc)}, status=409)
+                return _exam_pdf_diagnostic_response(
+                    request, context, 'EXAM_PDF_COHORT_AMBIGUOUS', str(exc), 409,
+                )
             except ExamTimetableError as exc:
-                return JsonResponse({'success': False, 'error': str(exc)}, status=422)
+                return _exam_pdf_diagnostic_response(
+                    request, context, 'EXAM_PDF_WORKBOOK_INVALID', str(exc), 422,
+                )
             except Exception as exc:
                 return _exam_pdf_diagnostic_response(
-                    request, schema_name=schema_name, exam_type=exam_type,
-                    operation=operation,
-                    message='The examination timetable could not be processed.',
-                    status=500, exception=exc, source_version=version,
+                    request, context, 'EXAM_PDF_GENERATION_FAILED',
+                    'The examination timetable could not be generated.', 500, exc,
                 )
+            if not isinstance(pdf_bytes, bytes) or not pdf_bytes.startswith(b'%PDF-'):
+                exc = ValueError('PDF output signature validation failed.')
+                return _exam_pdf_diagnostic_response(
+                    request, context, 'EXAM_PDF_INVALID_OUTPUT',
+                    'The examination timetable could not be generated.', 500, exc,
+                )
+            _exam_pdf_set_stage(context, 'EXAM_PDF_CACHE')
             try:
                 cache.set(cache_key, pdf_bytes, timeout=300)
-            except Exception:
-                logger.warning(
-                    'Could not cache generated exam PDF type=%s version=%s tenant_schema=%s',
-                    exam_type, version, schema_name, exc_info=True,
-                )
+            except Exception as exc:
+                _exam_pdf_log_event(context, 'EXAM_PDF_CACHE_FAILURE', exception=exc)
+
+        _exam_pdf_set_stage(context, 'EXAM_PDF_RESPONSE')
         response = HttpResponse(pdf_bytes, content_type='application/pdf')
-        response['Content-Disposition'] = f'attachment; filename="{_safe_download_name(cohort, exam_type, version)}"'
+        response['Content-Disposition'] = f'attachment; filename="{_safe_download_name(cohort, exam_type, context["source_version"])}"'
         response['Cache-Control'] = 'private, no-store'
-        response['X-Exam-Source-Version'] = str(version)
+        response['X-Exam-Source-Version'] = str(context['source_version'])
+        response['X-Exam-PDF-Request-ID'] = context['request_id']
+        response['X-Error-ID'] = context['request_id']
+        if context['client_request_id']:
+            response['X-Client-Request-ID'] = context['client_request_id']
+        _exam_pdf_log_event(context, 'EXAM_PDF_RESPONSE', status=200)
         return response
     except DatabaseError as exc:
         return _exam_pdf_diagnostic_response(
-            request, schema_name=schema_name, exam_type=exam_type,
-            operation=operation, message='The examination timetable is temporarily unavailable.',
-            status=503, exception=exc, source_version=version,
+            request, context, 'EXAM_PDF_DATABASE_UNAVAILABLE',
+            'The examination timetable is temporarily unavailable.', 503, exc,
         )
     except Exception as exc:
         return _exam_pdf_diagnostic_response(
-            request, schema_name=schema_name, exam_type=exam_type,
-            operation=operation, message='The examination timetable could not be downloaded.',
-            status=500, exception=exc, source_version=version,
+            request, context, 'EXAM_PDF_GENERATION_FAILED',
+            'The examination timetable could not be generated.', 500, exc,
         )

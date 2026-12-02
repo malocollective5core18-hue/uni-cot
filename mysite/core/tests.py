@@ -20,6 +20,7 @@ from django.db import DatabaseError, IntegrityError, ProgrammingError, connectio
 from django.db.migrations.executor import MigrationExecutor
 from django.db.migrations.loader import MigrationLoader
 from django.db.migrations.recorder import MigrationRecorder
+from django.http import HttpResponse
 from django_tenants.utils import schema_context
 from django.contrib.auth.hashers import check_password, make_password
 from django.test import RequestFactory, SimpleTestCase, TestCase, TransactionTestCase, override_settings
@@ -565,6 +566,39 @@ class OwnerCourseCatalogueEndpointFailureTests(SimpleTestCase):
 
         self.assertEqual(response.status_code, 500)
         self.assertEqual(json.loads(response.content)['client_request_id'], 'UNI-TT-CLIENT-SESSION-FAIL-0001')
+
+    def test_unhandled_exam_pdf_error_handler_returns_correlated_json_without_claiming_traceback(self):
+        request = self._request(
+            '/t/bcit/2/example-key/api/timetable/exam-pdf/test1/',
+            HTTP_X_CLIENT_REQUEST_ID='UNI-EXAM-CLIENT-75df96df-bf2b-49c5-a3c5-1243ba67c4d9',
+        )
+        with self.assertLogs('mysite.exams.pdf', level='ERROR') as captured:
+            response = views.timetable_catalogue_server_error(request)
+        payload = json.loads(response.content)
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(response['Content-Type'], 'application/json')
+        self.assertRegex(payload['request_id'], r'^EXAM-PDF-[0-9a-f-]{36}$')
+        self.assertEqual(payload['stage'], 'EXAM_PDF_TENANT_RESOLUTION')
+        self.assertEqual(payload['client_request_id'], 'UNI-EXAM-CLIENT-75df96df-bf2b-49c5-a3c5-1243ba67c4d9')
+        self.assertEqual(response['X-Exam-PDF-Request-ID'], payload['request_id'])
+        self.assertIn('EXAM_PDF_FAILURE', captured.output[0])
+        self.assertNotIn('Traceback', captured.output[0])
+
+    def test_unhandled_server_error_preserves_html_for_non_timetable_pages(self):
+        request = self._request('/system/')
+        fallback = Mock(return_value=HttpResponse('server error', status=500))
+        with patch('django.views.defaults.server_error', fallback):
+            response = views.timetable_catalogue_server_error(request)
+        fallback.assert_called_once_with(request)
+        self.assertEqual(response['Content-Type'], 'text/html; charset=utf-8')
+
+    def test_unhandled_exam_handler_does_not_capture_unrelated_api_errors(self):
+        request = self._request('/api/other-resource/')
+        fallback = Mock(return_value=HttpResponse('server error', status=500))
+        with patch('django.views.defaults.server_error', fallback):
+            response = views.timetable_catalogue_server_error(request)
+        fallback.assert_called_once_with(request)
+        self.assertEqual(response['Content-Type'], 'text/html; charset=utf-8')
 
     def test_public_service_and_tenant_prefixed_catalogue_urls_resolve(self):
         paths = (
@@ -1447,13 +1481,14 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
         self.assertIn('Configure academic timetable', owner)
 
         timetable_content = (templates / 'timetable/_content.html').read_text()
-        self.assertIn('id="openCourseCatalogueBtn"', timetable_content)
-        self.assertIn('id="courseCatalogueDialog"', timetable_content)
-        self.assertIn('id="courseCatalogueSearch"', timetable_content)
-        self.assertIn('course code, course name or cohort', timetable_content)
-        self.assertIn('function renderCourseCatalogue(query = \'\')', timetable_scripts)
-        self.assertIn('function selectCatalogueCourse(scheduleId)', timetable_scripts)
-        self.assertIn('handleScheduleClick(selected.id)', timetable_scripts)
+        self.assertNotIn('openCourseCatalogueBtn', timetable_content)
+        self.assertNotIn('courseCatalogueDialog', timetable_content)
+        self.assertNotIn('openCourseCatalogueBtn', timetable_scripts)
+        self.assertNotIn('courseCatalogueDialog', timetable_scripts)
+        owner_dashboard = (templates / 'owner_dashboard.html').read_text()
+        self.assertIn('id="ownerCourseSearchPanel"', owner_dashboard)
+        self.assertIn('id="ownerCourseSearch"', owner_dashboard)
+        self.assertIn('id="ownerCourseResults"', owner_dashboard)
 
     def test_course_catalogue_uses_local_spreadsheet_reader_and_reports_load_errors(self):
         templates = settings.BASE_DIR / 'templates'
@@ -1467,6 +1502,7 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
         dashboard = (templates / 'system_index.html').read_text()
         standalone = (templates / 'timetable.html').read_text()
         founder = (templates / 'admin_only/founder_SAAS_system_control.html').read_text()
+        owner_dashboard = (templates / 'owner_dashboard.html').read_text()
         scripts = (templates / 'timetable/_scripts.html').read_text()
         styles = (templates / 'timetable/_styles.html').read_text()
         content = (templates / 'timetable/_content.html').read_text()
@@ -1476,13 +1512,13 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
         self.assertIn("if (!window.XLSX || typeof window.XLSX.read !== 'function')", scripts)
         self.assertIn('await init();', scripts)
         self.assertIn('state.timetableLoadError', scripts)
-        self.assertIn('data-catalogue-retry', scripts)
-        self.assertIn('course-catalogue-result-heading', scripts)
-        self.assertIn('course-catalogue-eyebrow', content)
-        self.assertIn('@media(max-width:560px)', styles)
-        self.assertIn('.course-catalogue-search-wrap>input:focus', styles)
-        self.assertIn('.course-catalogue-body>label', styles)
-        self.assertIn('.course-catalogue-result:focus-visible', styles)
+        self.assertNotIn('openCourseCatalogueBtn', content)
+        self.assertNotIn('courseCatalogueDialog', content)
+        self.assertNotIn('course-catalogue-dialog', styles)
+        self.assertIn('id="ownerCourseSearchPanel"', owner_dashboard)
+        self.assertIn('id="ownerCourseSearch"', owner_dashboard)
+        self.assertIn('id="ownerCourseResults"', owner_dashboard)
+        self.assertIn('loadOwnerCourseCatalogue', owner_dashboard)
 
     def test_schedule_management_uses_native_timetable_section(self):
         source = (settings.BASE_DIR / 'templates' / 'system_index.html').read_text()
@@ -1741,6 +1777,9 @@ function showTemporaryMessage() {}
         self.assertIn('examDownloadPanel', rendered)
         self.assertIn('data-exam-download="test1"', rendered)
         self.assertIn('exam_tt_seen_${examType}', rendered)
+        self.assertIn('X-Client-Request-ID', rendered)
+        self.assertIn('X-Exam-PDF-Request-ID', rendered)
+        self.assertIn('Support reference:', rendered)
         self.assertIn("contentType.includes('application/pdf')", rendered)
 
         self.assertIn('expected_revision: stateRevision', rendered)

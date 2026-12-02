@@ -795,7 +795,10 @@ def _timetable_diagnostic_response(request, operation, error_code, message, stat
 
 
 def timetable_catalogue_server_error(request):
-    """Return a correlated JSON 500 if an exception escapes catalogue middleware/view handling."""
+    """Keep timetable API failures JSON and preserve Django's HTML fallback for pages."""
+    if '/api/timetable/exam-pdf/' in (request.path or ''):
+        from exams.views import exam_pdf_unhandled_server_error
+        return exam_pdf_unhandled_server_error(request)
     if '/api/timetable/catalogue/' in (request.path or ''):
         return _timetable_diagnostic_response(
             request, 'course_catalogue_pipeline', 'UNHANDLED_CATALOGUE_SERVER_ERROR',

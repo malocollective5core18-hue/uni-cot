@@ -252,6 +252,22 @@ MIDDLEWARE = [
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
 
+# Keep the examination PDF stage events and tracebacks searchable in platform logs.
+LOGGING = {
+    'version': 1,
+    'disable_existing_loggers': False,
+    'handlers': {
+        'exam_pdf_console': {'class': 'logging.StreamHandler'},
+    },
+    'loggers': {
+        'mysite.exams.pdf': {
+            'handlers': ['exam_pdf_console'],
+            'level': 'INFO',
+            'propagate': False,
+        },
+    },
+}
+
 if USE_TENANT_INFRA:
     # Keep operational endpoints such as /healthz/ and /internal/ routes
     # ahead of tenant resolution so they do not trigger tenant schema queries.
