@@ -1,6 +1,7 @@
 import logging
 import re
 import time
+import traceback
 from pathlib import Path
 from uuid import uuid4
 
@@ -91,10 +92,9 @@ def api_demo_exam_timetable_pdf(request, exam_type):
     except Exception:
         logger.exception('Could not render the public Test 01 sample PDF')
         return JsonResponse({'success': False, 'error': 'The Test 01 sample PDF is temporarily unavailable.'}, status=503)
-    response = HttpResponse(pdf_bytes, content_type='application/pdf')
-    response['Content-Disposition'] = 'attachment; filename="DEMO_TEST01_BAE65_SAMPLE.pdf"'
-    response['Cache-Control'] = 'public, max-age=3600'
-    return response
+    return _pdf_download_response(
+        pdf_bytes, 'DEMO_TEST01_BAE65_SAMPLE.pdf', cache_control='public, max-age=3600',
+    )
 
 
 def _delete_storage_file(storage, name):
@@ -206,11 +206,15 @@ _EXAM_CLIENT_REQUEST_ID_RE = re.compile(
 )
 
 
-class _SanitizedExamPDFException(Exception):
-    """Use original traceback frames without writing potentially sensitive exception text."""
-
-
 def _exam_pdf_request_context(request, exam_type):
+    existing = getattr(request, '_exam_pdf_diagnostic_context', None)
+    if existing is not None:
+        existing['exam_type'] = exam_type
+        try:
+            existing['tenant_schema'] = getattr(getattr(request, 'tenant', None), 'schema_name', None)
+        except Exception:
+            pass
+        return existing
     try:
         supplied = str(request.headers.get('X-Client-Request-ID', '') or '').strip()
     except Exception:
@@ -266,13 +270,14 @@ def _exam_pdf_log_event(context, event, *, status='-', exception=None):
     message = f'{event} ' + ' '.join(f'{key}={value}' for key, value in fields.items())
     extra = {f'exam_pdf_{key}': value for key, value in fields.items()}
     if exception:
-        safe_exception = _SanitizedExamPDFException(
-            f'{type(exception).__name__} (exception message redacted)'
+        frames = traceback.extract_tb(exception.__traceback__)
+        safe_traceback = ['Traceback (most recent call last):']
+        safe_traceback.extend(
+            f'  File "{frame.filename}", line {frame.lineno}, in {frame.name}'
+            for frame in frames
         )
-        try:
-            raise safe_exception.with_traceback(exception.__traceback__) from None
-        except _SanitizedExamPDFException:
-            pdf_logger.exception(message, extra=extra)
+        safe_traceback.append(f'{type(exception).__name__} (exception message redacted)')
+        pdf_logger.error('%s\n%s', message, '\n'.join(safe_traceback), extra=extra)
     elif event == 'EXAM_PDF_FAILURE':
         pdf_logger.error(message, extra=extra)
     elif event.endswith('_FAILURE'):
@@ -315,10 +320,9 @@ def _exam_pdf_diagnostic_response(request, context, error_code, message, status,
 
 
 def exam_pdf_unhandled_server_error(request):
-    """JSON fallback for PDF-path errors outside the view; Django supplies no exception here."""
+    """Return a correlated JSON fallback; the exception signal logs the original error."""
     match = re.search(r'/api/timetable/exam-pdf/(test1|test2|ue)/', request.path or '')
     context = _exam_pdf_request_context(request, match.group(1) if match else 'unknown')
-    context['stage'] = 'EXAM_PDF_TENANT_RESOLUTION'
     return _exam_pdf_diagnostic_response(
         request, context, 'UNHANDLED_EXAM_PDF_SERVER_ERROR',
         'The examination timetable could not be generated. Share the request ID with support.', 500,
@@ -459,14 +463,16 @@ def api_tenant_exam_timetable_pdf(request, exam_type):
                 _exam_pdf_log_event(context, 'EXAM_PDF_CACHE_FAILURE', exception=exc)
 
         _exam_pdf_set_stage(context, 'EXAM_PDF_RESPONSE')
-        response = HttpResponse(pdf_bytes, content_type='application/pdf')
-        response['Content-Disposition'] = f'attachment; filename="{_safe_download_name(cohort, exam_type, context["source_version"])}"'
-        response['Cache-Control'] = 'private, no-store'
-        response['X-Exam-Source-Version'] = str(context['source_version'])
-        response['X-Exam-PDF-Request-ID'] = context['request_id']
-        response['X-Error-ID'] = context['request_id']
-        if context['client_request_id']:
-            response['X-Client-Request-ID'] = context['client_request_id']
+        response = _pdf_download_response(
+            pdf_bytes,
+            _safe_download_name(cohort, exam_type, context['source_version']),
+            headers={
+                'X-Exam-Source-Version': str(context['source_version']),
+                'X-Exam-PDF-Request-ID': context['request_id'],
+                'X-Error-ID': context['request_id'],
+                **({'X-Client-Request-ID': context['client_request_id']} if context['client_request_id'] else {}),
+            },
+        )
         _exam_pdf_log_event(context, 'EXAM_PDF_RESPONSE', status=200)
         return response
     except DatabaseError as exc:
@@ -479,3 +485,13 @@ def api_tenant_exam_timetable_pdf(request, exam_type):
             request, context, 'EXAM_PDF_GENERATION_FAILED',
             'The examination timetable could not be generated.', 500, exc,
         )
+
+
+def _pdf_download_response(pdf_bytes, filename, *, cache_control='private, no-store', headers=None):
+    """Construct a consistent PDF attachment response for generated exam documents."""
+    response = HttpResponse(pdf_bytes, content_type='application/pdf')
+    response['Content-Disposition'] = f'attachment; filename="{filename}"'
+    response['Cache-Control'] = cache_control
+    for name, value in (headers or {}).items():
+        response[name] = value
+    return response

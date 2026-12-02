@@ -337,6 +337,47 @@ class ExamApiTests(SimpleTestCase):
             'UNI-EXAM-CLIENT-75df96df-bf2b-49c5-a3c5-1243ba67c4d9',
         )
 
+    def test_unhandled_exam_pdf_exception_keeps_request_id_stage_and_safe_traceback(self):
+        from django.core.signals import got_request_exception
+        from mysite.exam_pdf_middleware import ExamPDFDiagnosticMiddleware
+
+        request = self.factory.get(
+            '/t/bcit/2/example-key/api/timetable/exam-pdf/test1/',
+            HTTP_X_CLIENT_REQUEST_ID='UNI-EXAM-CLIENT-75df96df-bf2b-49c5-a3c5-1243ba67c4d9',
+        )
+        middleware = ExamPDFDiagnosticMiddleware(lambda current_request: None)
+        middleware(request)
+        context = request._exam_pdf_diagnostic_context
+        context['stage'] = 'EXAM_PDF_TENANT_STATE'
+        try:
+            raise RuntimeError('secret signed-url=https://private.example/token')
+        except RuntimeError:
+            with self.assertLogs(views.pdf_logger, level='ERROR') as logs:
+                got_request_exception.send(
+                    sender=self.__class__, request=request,
+                )
+        self.assertIn(context['request_id'], logs.output[0])
+        self.assertIn('stage=EXAM_PDF_TENANT_STATE', logs.output[0])
+        self.assertIn('RuntimeError (exception message redacted)', logs.output[0])
+        self.assertNotIn('private.example', logs.output[0])
+
+        response = views.exam_pdf_unhandled_server_error(request)
+        payload = json.loads(response.content)
+        self.assertEqual(payload['request_id'], context['request_id'])
+        self.assertEqual(payload['stage'], 'EXAM_PDF_TENANT_STATE')
+        self.assertEqual(response['X-Exam-PDF-Request-ID'], context['request_id'])
+
+    def test_pdf_download_response_preserves_attachment_headers_and_cache_policy(self):
+        response = views._pdf_download_response(
+            b'%PDF-test', 'BAE_TEST1_v2.pdf',
+            headers={'X-Exam-Source-Version': '2'},
+        )
+        self.assertEqual(response.content, b'%PDF-test')
+        self.assertEqual(response['Content-Type'], 'application/pdf')
+        self.assertEqual(response['Content-Disposition'], 'attachment; filename="BAE_TEST1_v2.pdf"')
+        self.assertEqual(response['Cache-Control'], 'private, no-store')
+        self.assertEqual(response['X-Exam-Source-Version'], '2')
+
     def test_public_demo_pdf_uses_fixed_bae65_source_sample_without_database_queries(self):
         sample = views._demo_test1_timetable()
         self.assertEqual(len(sample.days), 9)
@@ -555,13 +596,17 @@ class ExamApiTests(SimpleTestCase):
         self.assertIn('Traceback', logs.output[0])
         self.assertNotIn('private read failed', logs.output[0])
 
-    def test_unexpected_exam_parse_exception_returns_correlated_json_500(self):
+    def test_unexpected_pdf_render_exception_returns_correlated_json_500(self):
+        workbook = make_exam_workbook([('Examinations', [
+            ['Programme', 'Date', 'Time', 'Course Code', 'Course Name', 'Venue'],
+            ['BAE (65)', '2026-12-01', '09:00 - 11:00', 'AEU 08101', 'Automobile Design', 'Hall A'],
+        ])])
         tenant_state_manager = Mock()
         tenant_state_manager.filter.return_value.values.return_value.first.return_value = {
             'state': {'cohort': 'BAE (65)'}
         }
         source = SimpleNamespace(
-            file=SimpleNamespace(open=Mock(return_value=nullcontext(BytesIO(b'workbook')))),
+            file=SimpleNamespace(open=Mock(return_value=nullcontext(BytesIO(workbook)))),
             version=11,
         )
         source_manager = Mock()
