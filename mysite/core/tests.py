@@ -400,6 +400,106 @@ class OwnerCourseCatalogueEndpointFailureTests(SimpleTestCase):
         self.assertNotIn('private.example', captured.output[0])
         self.assertNotIn('signature=secret', captured.output[0])
 
+    def test_tenant_prefixed_catalogue_dispatch_accepts_route_args_and_preserves_access(self):
+        tenant = SimpleNamespace(
+            id=2, schema_name='bcit', subdomain='bcit', is_active=True, owner_id=2,
+        )
+        course = {
+            'cohort': 'CICT (140)', 'code': 'ITT 05108',
+            'title': 'Computer Maintenance and Repair I',
+            'availability': [], 'schedules': [],
+        }
+        source = {'filename': 'students.xlsx', 'student_sheet_name': 'Students', 'version': 12}
+        indexed = {'institution_title': 'BCIT', 'courses': [course]}
+        exact_url = '/t/bcit/2/2MHhWJsnR4jrnBNc1uBh/api/timetable/catalogue/?with_state=1'
+        request = RequestFactory().get(exact_url)
+        request.tenant = tenant
+        request.session = {'service_user': {'user_type': 'owner', 'owner_id': 2}}
+        match = resolve(request.path_info)
+
+        state_row = SimpleNamespace(
+            state={'configured_course': {'cohort': 'CICT (140)', 'code': 'ITT 05108', 'title': course['title']}},
+            revision=3,
+        )
+        query_wrapper, queries = capture_queries()
+        with patch('service.views._has_owner_admin_access', return_value=True) as access, patch.object(
+            views, '_read_owner_course_catalogue', return_value=(source, indexed),
+        ), patch.object(
+            views.TenantTimetableState.objects, 'filter', return_value=Mock(first=Mock(return_value=state_row)),
+        ) as state_filter, query_wrapper:
+            response = match.func(request, **match.kwargs)
+
+        self.assertEqual(response.status_code, 200)
+        payload = json.loads(response.content)
+        self.assertEqual(payload['courses'][0]['code'], 'ITT 05108')
+        self.assertEqual(payload['configured_course']['cohort'], 'CICT (140)')
+        access.assert_called_once_with(request, tenant)
+        state_filter.assert_called_once_with(pk=1)
+        self.assertEqual(queries, [])
+
+        search_request = RequestFactory().get(exact_url.split('?')[0], {'q': 'cict'})
+        search_request.tenant = tenant
+        search_request.session = {'service_user': {'user_type': 'owner', 'owner_id': 2}}
+        search_match = resolve(search_request.path_info)
+        query_wrapper, queries = capture_queries()
+        with patch('service.views._has_owner_admin_access', return_value=True), patch.object(
+            views, '_read_owner_course_catalogue', return_value=(source, indexed),
+        ), patch.object(views.TenantTimetableState.objects, 'filter') as search_state_filter, query_wrapper:
+            search_response = search_match.func(search_request, **search_match.kwargs)
+        self.assertEqual(search_response.status_code, 200)
+        self.assertEqual(json.loads(search_response.content)['courses'][0]['cohort'], 'CICT (140)')
+        search_state_filter.assert_not_called()
+        self.assertEqual(queries, [])
+
+        denied_request = RequestFactory().get(exact_url)
+        denied_request.tenant = tenant
+        denied_request.session = {'service_user': {'user_type': 'member', 'owner_id': 2}}
+        denied_match = resolve(denied_request.path_info)
+        query_wrapper, queries = capture_queries()
+        with patch('service.views._has_owner_admin_access', return_value=False), patch.object(
+            views, '_read_owner_course_catalogue',
+        ) as read_catalogue, query_wrapper:
+            denied_response = denied_match.func(denied_request, **denied_match.kwargs)
+        self.assertEqual(denied_response.status_code, 403)
+        read_catalogue.assert_not_called()
+        self.assertEqual(queries, [])
+
+    def test_tenant_prefixed_timetable_api_signatures_accept_route_args(self):
+        tenant_path = '/t/bcit/2/2MHhWJsnR4jrnBNc1uBh/'
+        tenant = SimpleNamespace(id=2, schema_name='bcit', is_active=True, owner_id=2)
+
+        configuration_request = RequestFactory().put(
+            tenant_path + 'api/timetable/configuration/', data='{}', content_type='application/json',
+        )
+        configuration_request.tenant = tenant
+        configuration_request.session = {'service_user': {'user_type': 'member', 'owner_id': 2}}
+        configuration_match = resolve(configuration_request.path_info)
+        query_wrapper, queries = capture_queries()
+        with patch('service.views._has_owner_admin_access', return_value=False), query_wrapper:
+            configuration_response = configuration_match.func(configuration_request, **configuration_match.kwargs)
+        self.assertEqual(configuration_response.status_code, 403)
+        self.assertEqual(queries, [])
+
+        source_request = RequestFactory().get(tenant_path + 'api/timetable/source-file/')
+        source_request.tenant = tenant
+        source_request.session = {'service_user': {'user_type': 'member', 'owner_id': 2}}
+        source_match = resolve(source_request.path_info)
+        query_wrapper, queries = capture_queries()
+        with patch('service.views._has_owner_admin_access', return_value=False), query_wrapper:
+            source_response = source_match.func(source_request, **source_match.kwargs)
+        self.assertEqual(source_response.status_code, 403)
+        self.assertEqual(queries, [])
+
+        visibility_request = RequestFactory().get(
+            tenant_path + 'api/external-tables/17/toggle-visibility/',
+        )
+        visibility_match = resolve(visibility_request.path_info)
+        table_queryset = Mock(get=Mock(return_value=SimpleNamespace()))
+        with patch.object(views, '_scope_external_tables_queryset', return_value=table_queryset):
+            visibility_response = visibility_match.func(visibility_request, **visibility_match.kwargs)
+        self.assertEqual(visibility_response.status_code, 405)
+        table_queryset.get.assert_called_once_with(id=17)
+
     def test_missing_tenant_state_is_a_successful_unconfigured_result(self):
         request = self._request()
         with patch('service.views._has_owner_admin_access', return_value=True), patch.object(

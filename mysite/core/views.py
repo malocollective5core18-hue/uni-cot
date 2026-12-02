@@ -948,7 +948,7 @@ def _normalized_timetable_identity(value):
 
 
 @require_http_methods(['GET'])
-def api_owner_timetable_catalogue(request):
+def api_owner_timetable_catalogue(request, *args, **kwargs):
     try:
         return _api_owner_timetable_catalogue(request)
     except ProgrammingError as error:
@@ -1130,7 +1130,7 @@ def _api_owner_timetable_catalogue(request):
 
 
 @require_http_methods(['PUT'])
-def api_owner_timetable_configuration(request):
+def api_owner_timetable_configuration(request, *args, **kwargs):
     """Save and publish one validated course/cohort timetable to this tenant."""
     tenant = getattr(request, 'tenant', None)
     from service.views import _has_owner_admin_access
@@ -1609,7 +1609,7 @@ def api_timetable_state(request, *args, **kwargs):
 
 
 @require_http_methods(['GET'])
-def api_tenant_timetable_source_file(request):
+def api_tenant_timetable_source_file(request, *args, **kwargs):
     """Stream the shared workbook only to the active owner of this tenant."""
     tenant = getattr(request, 'tenant', None)
     if not tenant or getattr(tenant, 'schema_name', None) in {None, '', 'public'}:
@@ -4251,7 +4251,7 @@ def api_external_table_signup(request, *args, **kwargs):
         return _unexpected_api_error()
 
 
-def api_external_table_toggle_visibility(request, table_id):
+def api_external_table_toggle_visibility(request, table_id, *args, **kwargs):
     """POST: toggle is_visible on an external table (owner only)."""
     try:
         table = _scope_external_tables_queryset(request).get(id=table_id)

@@ -331,6 +331,17 @@ class ExamApiTests(SimpleTestCase):
             'tenant_key': '2MHhWJsnR4jrnBNc1uBh', 'exam_type': 'test1',
         })
 
+    def test_other_tenant_exam_routes_accept_prefix_arguments(self):
+        for suffix, expected_name in (
+            ('api/founder/exam-timetable-source/invalid/', 'api_founder_exam_timetable_source'),
+            ('api/demo/exam-pdf/invalid/', 'api_demo_exam_timetable_pdf'),
+        ):
+            path = f'/t/bcit/2/2MHhWJsnR4jrnBNc1uBh/{suffix}'
+            match = resolve(path)
+            response = match.func(self.factory.get(path), **match.kwargs)
+            self.assertEqual(match.view_name, expected_name)
+            self.assertEqual(response.status_code, 404)
+
     def test_exam_pdf_request_id_is_server_generated_and_client_id_is_strictly_validated(self):
         request = self.factory.get(
             '/api/timetable/exam-pdf/test1/',

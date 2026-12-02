@@ -83,7 +83,7 @@ def _demo_test1_timetable():
 
 
 @require_http_methods(['GET'])
-def api_demo_exam_timetable_pdf(request, exam_type):
+def api_demo_exam_timetable_pdf(request, exam_type, *args, **kwargs):
     """Return the fixed BAE (65) sample without tenant or database reads."""
     if exam_type != 'test1':
         return JsonResponse({'success': False, 'error': 'Only the Test 01 demo preview is available.'}, status=404)
@@ -168,7 +168,7 @@ def _delete_source(source_type):
 
 
 @require_http_methods(['GET', 'POST', 'DELETE'])
-def api_founder_exam_timetable_source(request, exam_type):
+def api_founder_exam_timetable_source(request, exam_type, *args, **kwargs):
     if exam_type not in EXAM_TYPES:
         return JsonResponse({'success': False, 'error': 'Unknown examination timetable type.'}, status=404)
     if not is_public_founder_staff_request(request):
