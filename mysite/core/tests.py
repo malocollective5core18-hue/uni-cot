@@ -1549,7 +1549,7 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
         dashboard = (settings.BASE_DIR / 'templates' / 'system_index.html').read_text()
         scripts = (settings.BASE_DIR / 'templates' / 'timetable/_scripts.html').read_text()
         self.assertIn('id="selectedCourseFooter"', dashboard)
-        self.assertIn('state.published && selectedCourseName ? selectedCourseName : selectedCourseFooter.dataset.defaultCourse', scripts)
+        self.assertIn('selectedCourseName || selectedCourseFooter.dataset.defaultCourse', scripts)
         self.assertIn('${state.cohort} Academic Timetable', scripts)
         self.assertIn('document.title = `${String(state.cohort', scripts)
 

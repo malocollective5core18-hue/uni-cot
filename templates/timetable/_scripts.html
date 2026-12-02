@@ -686,9 +686,7 @@ window.UniCotTimetable = (() => {
         const selectedCourseFooter = document.getElementById('selectedCourseFooter');
         if (selectedCourseFooter) {
           const selectedCourseName = String(state.cohort || '').replace(/\s*\(\d+\)\s*$/, '').trim();
-          selectedCourseFooter.textContent = REAL_TENANT
-            ? (state.published && selectedCourseName ? selectedCourseName : selectedCourseFooter.dataset.defaultCourse)
-            : (selectedCourseName || selectedCourseFooter.dataset.defaultCourse);
+          selectedCourseFooter.textContent = selectedCourseName || selectedCourseFooter.dataset.defaultCourse;
         }
         document.getElementById('cohortHeading').textContent = `${state.cohort} • ${state.week}`;
         document.getElementById('drawerCohortLabel').textContent = state.cohort;
