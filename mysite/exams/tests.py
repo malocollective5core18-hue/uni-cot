@@ -307,6 +307,43 @@ class ExamApiTests(SimpleTestCase):
             'api_demo_exam_timetable_pdf',
         )
 
+    def test_unhandled_pdf_exception_uses_the_request_error_id_and_redacts_exception_text(self):
+        from django.core.signals import got_request_exception
+        from mysite.exam_pdf_middleware import ExamPDFDiagnosticMiddleware
+
+        request = self.factory.get(
+            '/t/bcit/2/example-key/api/timetable/exam-pdf/test1/',
+            HTTP_X_CLIENT_REQUEST_ID='client-pdf-42',
+        )
+        ExamPDFDiagnosticMiddleware(lambda current: None)(request)
+        context = request._exam_pdf_diagnostic_context
+        context['operation'] = 'tenant_timetable_state'
+        try:
+            raise RuntimeError('signed url https://private.example/secret')
+        except RuntimeError:
+            with self.assertLogs(views.logger, level='ERROR') as logs:
+                got_request_exception.send(sender=self.__class__, request=request)
+
+        self.assertIn(context['error_id'], logs.output[0])
+        self.assertIn('RuntimeError (exception message redacted)', logs.output[0])
+        self.assertNotIn('private.example', logs.output[0])
+        from core.views import timetable_catalogue_server_error
+        response = timetable_catalogue_server_error(request)
+        payload = json.loads(response.content)
+        self.assertEqual(payload['error_id'], context['error_id'])
+        self.assertEqual(payload['operation'], 'tenant_timetable_state')
+        self.assertEqual(response['X-Error-ID'], context['error_id'])
+
+    def test_exam_pdf_response_builder_keeps_attachment_and_cache_headers(self):
+        response = views._pdf_download_response(
+            b'%PDF-test', 'BAE_TEST1_v3.pdf', headers={'X-Exam-Source-Version': '3'},
+        )
+        self.assertEqual(response.content, b'%PDF-test')
+        self.assertEqual(response['Content-Type'], 'application/pdf')
+        self.assertEqual(response['Content-Disposition'], 'attachment; filename="BAE_TEST1_v3.pdf"')
+        self.assertEqual(response['Cache-Control'], 'private, no-store')
+        self.assertEqual(response['X-Exam-Source-Version'], '3')
+
     def test_public_demo_pdf_uses_fixed_bae65_source_sample_without_database_queries(self):
         sample = views._demo_test1_timetable()
         self.assertEqual(len(sample.days), 9)
