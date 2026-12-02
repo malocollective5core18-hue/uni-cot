@@ -408,6 +408,93 @@ class OwnerCourseCatalogueEndpointFailureTests(SimpleTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(json.loads(response.content)['total_matches'], 3)
 
+    def test_module_search_suggests_one_course_with_all_cohort_modules(self):
+        indexed = {'institution_title': 'NIT', 'courses': [
+            {'cohort': 'CICT (140)', 'code': 'ITT 05108', 'title': 'Computer Maintenance',
+             'availability': [{'day': 'Wednesday', 'time': '11:00–13:00', 'venue': 'Lab 1'}],
+             'schedules': [{'id': 's1'}]},
+            {'cohort': 'CICT (140)', 'code': 'ITT 05109', 'title': 'Computer Networking',
+             'availability': [{'day': 'Thursday', 'time': '09:00–11:00', 'venue': 'Lab 2'}],
+             'schedules': [{'id': 's2'}]},
+            {'cohort': 'BCIT (120)', 'code': 'ITT 05108', 'title': 'Computer Maintenance',
+             'availability': [{'day': 'Friday', 'time': '11:00–13:00', 'venue': 'Lab 3'}],
+             'schedules': [{'id': 's3'}]},
+        ]}
+        for query in ('ITT 05109', 'Computer Networking', 'CICT'):
+            request = RequestFactory().get('/api/timetable/catalogue/', {'q': query})
+            request.tenant = self.tenant
+            request.session = {'service_user': {'user_type': 'owner', 'owner_id': self.tenant.owner_id}}
+            query_wrapper, queries = capture_queries()
+            with patch('service.views._has_owner_admin_access', return_value=True), patch.object(
+                views, '_read_owner_course_catalogue', return_value=(self.source, indexed)
+            ), query_wrapper:
+                response = views.api_owner_timetable_catalogue(request)
+
+            payload = json.loads(response.content)
+            self.assertEqual(response.status_code, 200)
+            self.assertGreater(payload['total_matches'], 0)
+            self.assertEqual(payload['total_cohorts'], 1)
+            suggestion = payload['cohort_suggestions'][0]
+            self.assertEqual(suggestion['cohort'], 'CICT (140)')
+            self.assertEqual(
+                {module['code'] for module in suggestion['modules']},
+                {'ITT 05108', 'ITT 05109'},
+            )
+            self.assertEqual(suggestion['availability_count'], 2)
+            self.assertEqual(queries, [])
+
+    def test_publishing_a_course_suggestion_saves_all_modules_in_that_cohort(self):
+        from contextlib import nullcontext
+
+        indexed = {'institution_title': 'NIT', 'courses': [
+            {'cohort': 'CICT (140)', 'code': 'ITT 05108', 'title': 'Computer Maintenance',
+             'schedules': [{'id': 's1', 'cohort': 'CICT (140)', 'code': 'ITT 05108',
+                            'title': 'Computer Maintenance', 'day': 'Wednesday', 'startSlot': 4,
+                            'duration': 2, 'venue': 'Lab 1'}]},
+            {'cohort': 'CICT (140)', 'code': 'ITT 05109', 'title': 'Computer Networking',
+             'schedules': [{'id': 's2', 'cohort': 'CICT (140)', 'code': 'ITT 05109',
+                            'title': 'Computer Networking', 'day': 'Thursday', 'startSlot': 2,
+                            'duration': 2, 'venue': 'Lab 2'}]},
+        ]}
+        request = RequestFactory().put(
+            '/api/timetable/configuration/',
+            data=json.dumps({'cohort': 'CICT (140)', 'source_version': 12, 'expected_revision': 1}),
+            content_type='application/json',
+        )
+        request.tenant = self.tenant
+        request.session = {'service_user': {'user_type': 'owner', 'owner_id': self.tenant.owner_id}}
+
+        source_query = Mock()
+        source_query.values_list.return_value.first.return_value = 12
+        state_row = SimpleNamespace(
+            state={'schedules': [], 'published': False}, revision=1,
+            source_version=12, save=Mock(),
+        )
+        tenant_state_lock = Mock()
+        tenant_state_lock.get_or_create.return_value = (state_row, False)
+        with patch('service.views._has_owner_admin_access', return_value=True), patch.object(
+            views, '_read_owner_course_catalogue', return_value=(self.source, indexed),
+        ), patch.object(views.transaction, 'atomic', return_value=nullcontext()), patch.object(
+            views, 'schema_context', return_value=nullcontext(),
+        ), patch.object(
+            views.FounderTimetableSource.objects, 'select_for_update',
+            return_value=Mock(filter=Mock(return_value=source_query)),
+        ), patch.object(
+            views.TenantTimetableState.objects, 'select_for_update', return_value=tenant_state_lock,
+        ):
+            query_wrapper, queries = capture_queries()
+            with query_wrapper:
+                response = views.api_owner_timetable_configuration(request)
+
+        payload = json.loads(response.content)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(payload['schedule_count'], 2)
+        self.assertEqual(state_row.state['configured_course']['cohort'], 'CICT (140)')
+        self.assertEqual(len(state_row.state['configured_course']['modules']), 2)
+        self.assertEqual({item['code'] for item in state_row.state['schedules']}, {'ITT 05108', 'ITT 05109'})
+        state_row.save.assert_called_once()
+        self.assertEqual(queries, [])
+
     def test_tenant_state_database_failure_keeps_courses_and_returns_correlated_state_error(self):
         client_id = 'UNI-TT-CLIENT-STATE-DB-0001'
         request = self._request(HTTP_X_CLIENT_REQUEST_ID=client_id)
@@ -1454,6 +1541,14 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
         self.assertIn('function renderCourseCatalogue(query = \'\')', timetable_scripts)
         self.assertIn('function selectCatalogueCourse(scheduleId)', timetable_scripts)
         self.assertIn('handleScheduleClick(selected.id)', timetable_scripts)
+
+    def test_owner_course_search_suggests_cohort_names_and_lists_modules(self):
+        owner_dashboard = (settings.BASE_DIR / 'templates' / 'owner_dashboard.html').read_text()
+        self.assertIn('function groupOwnerCourseResults(courses)', owner_dashboard)
+        self.assertIn('payload.cohort_suggestions', owner_dashboard)
+        self.assertIn('escapeHtml(course.cohort)', owner_dashboard)
+        self.assertIn('All listed modules will be published.', owner_dashboard)
+        self.assertIn('Course name, module code or module name', owner_dashboard)
 
     def test_course_catalogue_uses_local_spreadsheet_reader_and_reports_load_errors(self):
         templates = settings.BASE_DIR / 'templates'
