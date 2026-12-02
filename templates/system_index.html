@@ -6103,7 +6103,7 @@ body.timetable-print-active>#timetableDashboardSection{display:flex!important;fl
     <div class="footer-divider"></div>
     <span>© 2025 RING-0 _from MC core</span>
   </div>
-  <div class="footer-right">{{ system_program_name }}</div>
+  <div class="footer-right" id="selectedCourseFooter" data-default-course="{{ system_program_name|escape }}">{{ system_program_name }}</div>
 </footer>
 
 <script>

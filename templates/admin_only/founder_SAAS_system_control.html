@@ -647,6 +647,9 @@ body.fc-active {
 .fc-upload-status.is-error {
   color: #ffe4e6; background: rgba(244,63,94,.17); border-color: rgba(251,113,133,.48);
 }
+.fc-exam-upload-progress { margin-top:10px; padding:10px; border:1px solid var(--c-edge); border-radius:10px; }
+.fc-exam-upload-progress progress { display:block; width:100%; height:9px; margin:7px 0; accent-color:#34d399; }
+.fc-exam-error-id { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-top:8px; color:#fecdd3; font-family:var(--font-mono); font-size:11px; }
 .fc-upload-spinner {
   display: inline-block;
   width: 14px;
@@ -1597,7 +1600,7 @@ body.fc-active {
 
         <section aria-labelledby="exam-timetable-title" style="margin:22px 0">
           <div class="fc-pbox-header" style="margin-bottom:12px"><span class="chip chip-warn">Examinations</span><span class="fc-pbox-title" id="exam-timetable-title">Shared examination timetables</span></div>
-          <div class="fc-exam-source-grid" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px">
+          <div class="fc-exam-source-grid" style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px">
             {% for source in founder_exam_sources %}
             <section class="fc-priority-box" data-exam-source-card="{{ source.type }}" style="min-width:0;padding:18px">
               <h3 style="font-size:1rem;color:var(--c-text);margin-bottom:8px">{{ source.label }} Timetable</h3>
@@ -1608,7 +1611,16 @@ body.fc-active {
                 <input type="file" accept=".xlsx" data-exam-file="{{ source.type }}" aria-label="Choose {{ source.label }} Excel timetable">
                 <button class="btn btn-primary" type="button" data-exam-upload="{{ source.type }}">Upload / replace</button>
                 <button class="btn btn-ghost" type="button" data-exam-delete="{{ source.type }}" {% if not source.has_file %}disabled{% endif %}>Delete</button>
-                <span role="status" data-exam-busy="{{ source.type }}" hidden>Working…</span>
+                <div class="fc-exam-upload-progress" data-exam-busy="{{ source.type }}" role="status" aria-live="polite" hidden>
+                  <span class="fc-upload-spinner" data-exam-spinner="{{ source.type }}" aria-hidden="true" hidden></span>
+                  <span data-exam-progress-text="{{ source.type }}">Preparing upload…</span>
+                  <progress data-exam-progress-bar="{{ source.type }}" max="100" value="0" hidden></progress>
+                  <button class="btn btn-ghost" type="button" data-exam-cancel="{{ source.type }}" hidden>Cancel upload</button>
+                </div>
+              </div>
+              <div class="fc-exam-error-id" data-exam-error="{{ source.type }}" role="alert" hidden>
+                <span data-exam-error-text="{{ source.type }}"></span>
+                <button class="btn btn-ghost" type="button" data-copy-exam-error="{{ source.type }}">Copy error ID</button>
               </div>
               <small class="fc-pstep-body">Use a valid .xlsx workbook with a dated exam table, course code or name, and exam time.</small>
             </section>
@@ -2789,44 +2801,195 @@ body.fc-active {
     if (window.confirm('Delete the shared timetable workbook?')) updateFounderTimetable('DELETE');
   });
 
+  var activeFounderExamUploads = new Map();
+  function examFileSize(bytes) {
+    if (!Number.isFinite(bytes) || bytes < 0) return 'unknown size';
+    return bytes < 1024 * 1024 ? (bytes / 1024).toFixed(0) + ' KB' : (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+  }
+  function setExamError(card, message, errorId, errorCode) {
+    var errorBox = card.querySelector('[data-exam-error]');
+    var errorText = card.querySelector('[data-exam-error-text]');
+    errorBox.hidden = !errorId;
+    errorText.textContent = errorId ? message + ' (' + (errorCode || 'EXAM_REQUEST_FAILED') + ') · Error ID: ' + errorId : '';
+    errorBox.dataset.errorId = errorId || '';
+  }
+  function renderExamSourceStatus(card, source) {
+    var status = card.querySelector('[data-exam-status]');
+    var deleteButton = card.querySelector('[data-exam-delete]');
+    status.textContent = source.has_file
+      ? source.filename + ' · Version ' + source.version + ' · Uploaded ' + (source.uploaded_at || 'date unavailable')
+      : 'Not uploaded · Version ' + source.version;
+    deleteButton.disabled = !source.has_file;
+  }
+  async function refreshExamSourceAfterCancel(type, card, previousVersion) {
+    var status = card.querySelector('[data-exam-status]');
+    status.textContent = 'Upload was cancelled in this browser. Checking whether the server saved it…';
+    try {
+      var response = await fetch('/api/founder/exam-timetable-source/' + encodeURIComponent(type) + '/', { credentials: 'same-origin', cache: 'no-store' });
+      var payload = await response.json();
+      if (!response.ok || !payload.success) {
+        var refreshError = new Error(payload.error || 'Could not refresh source status.');
+        refreshError.errorId = payload.error_id || response.headers.get('X-Error-ID');
+        refreshError.errorCode = payload.error_code;
+        throw refreshError;
+      }
+      renderExamSourceStatus(card, payload.data);
+      if (Number(payload.data.version) > Number(previousVersion)) {
+        status.textContent += ' The server completed the upload and activated version ' + payload.data.version + '.';
+      } else {
+        status.textContent += ' Current source version is ' + payload.data.version + '; server-side processing may have continued after cancellation.';
+      }
+    } catch (error) {
+      status.textContent = 'Upload was cancelled in this browser; the server may still have completed it. Source status could not be refreshed: ' + error.message;
+      var refreshErrorId = error.errorId || ('UNI-EXAM-CLIENT-' + Date.now().toString(36).toUpperCase());
+      setExamError(card, error.message || 'Source status refresh failed.', refreshErrorId, error.errorCode || 'EXAM_STATUS_REFRESH_FAILED');
+    }
+  }
   async function updateFounderExamTimetable(type, method) {
     var card = document.querySelector('[data-exam-source-card="' + type + '"]');
     if (!card) return;
+    if (activeFounderExamUploads.has(type)) return;
     var fileInput = card.querySelector('[data-exam-file]');
     var status = card.querySelector('[data-exam-status]');
     var busy = card.querySelector('[data-exam-busy]');
     var uploadButton = card.querySelector('[data-exam-upload]');
     var deleteButton = card.querySelector('[data-exam-delete]');
+    var progressText = card.querySelector('[data-exam-progress-text]');
+    var progressBar = card.querySelector('[data-exam-progress-bar]');
+    var spinner = card.querySelector('[data-exam-spinner]');
+    var cancelButton = card.querySelector('[data-exam-cancel]');
     var hadFile = !deleteButton.disabled;
+    var previousVersion = Number((status.textContent.match(/Version\s+(\d+)/) || [])[1] || 0);
+    var activeRequest = { xhr: null, cancelled: false, settled: false };
+    if (method === 'POST') activeFounderExamUploads.set(type, activeRequest);
     busy.hidden = false;
     uploadButton.disabled = true;
     deleteButton.disabled = true;
+    setExamError(card, '', '');
     try {
-      var options = { method: method, headers: { 'X-CSRFToken': founderCsrf() } };
       if (method === 'POST') {
         if (!fileInput.files[0]) throw new Error('Choose an .xlsx examination timetable first.');
         var data = new FormData();
         data.append('file', fileInput.files[0]);
-        options.body = data;
+        var fileSize = fileInput.files[0].size;
+        progressBar.hidden = false;
+        cancelButton.hidden = false;
+        spinner.hidden = true;
+        progressText.textContent = 'Uploading 0% · 0 B of ' + examFileSize(fileSize);
+        await new Promise(function(resolve, reject) {
+          var xhr = new XMLHttpRequest();
+          activeRequest.xhr = xhr;
+          xhr.open('POST', '/api/founder/exam-timetable-source/' + encodeURIComponent(type) + '/', true);
+          xhr.withCredentials = true;
+          xhr.setRequestHeader('X-CSRFToken', founderCsrf());
+          xhr.upload.onprogress = function(event) {
+            if (activeRequest.cancelled || activeRequest.settled) return;
+            if (event.lengthComputable) {
+              var percent = Math.min(100, Math.round(event.loaded / event.total * 100));
+              progressBar.value = percent;
+              progressText.textContent = percent < 100
+                ? 'Uploading ' + percent + '% · ' + examFileSize(event.loaded) + ' of ' + examFileSize(event.total)
+                : '100% transferred · validating workbook, inspecting exam sections, and saving securely…';
+            } else {
+              progressText.textContent = 'Uploading · ' + examFileSize(event.loaded) + ' transferred';
+            }
+            if (event.lengthComputable && event.loaded >= event.total) {
+              spinner.hidden = false;
+              progressBar.removeAttribute('value');
+            }
+          };
+          xhr.onload = function() {
+            if (activeRequest.cancelled || activeRequest.settled) return;
+            activeRequest.settled = true;
+            var payload = {};
+            try { payload = JSON.parse(xhr.responseText || '{}'); } catch (error) { /* handled below */ }
+            if (xhr.status < 200 || xhr.status >= 300 || !payload.success) {
+              var uploadError = new Error(payload.error || 'The server rejected this examination workbook.');
+              uploadError.errorId = payload.error_id || xhr.getResponseHeader('X-Error-ID');
+              uploadError.errorCode = payload.error_code;
+              reject(uploadError);
+              return;
+            }
+            resolve(payload);
+          };
+          xhr.onerror = function() {
+            if (activeRequest.cancelled || activeRequest.settled) return;
+            activeRequest.settled = true;
+            var networkError = new Error('The upload connection failed before the server returned a result.');
+            networkError.errorId = xhr.getResponseHeader('X-Error-ID');
+            reject(networkError);
+          };
+          xhr.onabort = function() {
+            if (activeRequest.settled) return;
+            activeRequest.settled = true;
+            var abortError = new Error('Upload cancelled.');
+            abortError.cancelled = true;
+            reject(abortError);
+          };
+          xhr.send(data);
+        }).then(function(payload) {
+          renderExamSourceStatus(card, payload.data);
+          if (window.TenantSync) window.TenantSync.publish('timetable-state');
+          progressText.textContent = 'Upload completed · source version ' + payload.data.version;
+          progressBar.value = 100;
+          status.textContent += ' · Upload completed successfully.';
+        });
+      } else {
+        progressText.textContent = 'Deleting source…';
+        spinner.hidden = false;
+        var response = await fetch('/api/founder/exam-timetable-source/' + encodeURIComponent(type) + '/', {
+          method: method, credentials: 'same-origin', headers: { 'X-CSRFToken': founderCsrf() },
+        });
+        var payload = await response.json().catch(function() { return {}; });
+        if (!response.ok || !payload.success) {
+          var deleteError = new Error(payload.error || 'Could not update this examination timetable.');
+          deleteError.errorId = payload.error_id || response.headers.get('X-Error-ID');
+          deleteError.errorCode = payload.error_code;
+          throw deleteError;
+        }
+        renderExamSourceStatus(card, payload.data);
+        if (window.TenantSync) window.TenantSync.publish('timetable-state');
       }
-      var response = await fetch('/api/founder/exam-timetable-source/' + encodeURIComponent(type) + '/', options);
-      var payload = await response.json().catch(function() { return {}; });
-      if (!response.ok || !payload.success) throw new Error(payload.error || 'Could not update this examination timetable.');
-      var source = payload.data;
-      status.textContent = source.has_file
-        ? source.filename + ' · Version ' + source.version + ' · Uploaded ' + (source.uploaded_at || 'date unavailable')
-        : 'Not uploaded · Version ' + source.version;
-      deleteButton.disabled = !source.has_file;
       fileInput.value = '';
-      if (window.TenantSync) window.TenantSync.publish('timetable-state');
     } catch (error) {
-      status.textContent = error.message || 'Could not update this examination timetable.';
+      if (error.cancelled || activeRequest.cancelled) {
+        await refreshExamSourceAfterCancel(type, card, previousVersion);
+      } else {
+        status.textContent = error.message || 'Could not update this examination timetable.';
+        var errorId = error.errorId || ('UNI-EXAM-CLIENT-' + Date.now().toString(36).toUpperCase());
+        setExamError(card, error.message || 'Examination timetable update failed.', errorId, error.errorCode || 'EXAM_CLIENT_REQUEST_FAILED');
+      }
       deleteButton.disabled = !hadFile;
     } finally {
+      activeRequest.settled = true;
+      activeFounderExamUploads.delete(type);
       busy.hidden = true;
       uploadButton.disabled = false;
+      progressBar.hidden = true;
+      progressBar.value = 0;
+      progressBar.setAttribute('value', '0');
+      spinner.hidden = true;
+      cancelButton.hidden = true;
     }
   }
+  document.querySelectorAll('[data-exam-cancel]').forEach(function(button) {
+    button.addEventListener('click', function() {
+      var type = button.dataset.examCancel;
+      var activeRequest = activeFounderExamUploads.get(type);
+      if (!activeRequest || !activeRequest.xhr || activeRequest.cancelled) return;
+      activeRequest.cancelled = true;
+      activeRequest.xhr.abort();
+    });
+  });
+  document.querySelectorAll('[data-copy-exam-error]').forEach(function(button) {
+    button.addEventListener('click', async function() {
+      var card = button.closest('[data-exam-source-card]');
+      var errorId = card && card.querySelector('[data-exam-error]').dataset.errorId;
+      if (!errorId) return;
+      try { await navigator.clipboard.writeText(errorId); button.textContent = 'Copied'; }
+      catch (error) { button.textContent = errorId; }
+    });
+  });
   document.querySelectorAll('[data-exam-upload]').forEach(function(button) {
     button.addEventListener('click', function() { updateFounderExamTimetable(button.dataset.examUpload, 'POST'); });
   });

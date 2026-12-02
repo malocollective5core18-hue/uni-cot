@@ -15,6 +15,7 @@ from django.urls import resolve
 from openpyxl import Workbook
 
 from exams import views
+from exams import services
 from exams.models import FounderExamTimetableSource
 from exams.services import (
     ExamCohortAmbiguous,
@@ -71,6 +72,20 @@ def capture_queries():
 
 
 class ExamWorkbookServiceTests(SimpleTestCase):
+    def test_selected_tenants_only_extract_their_saved_exact_cohort(self):
+        workbook = make_exam_workbook([('Examinations', [
+            ['Programme', 'Date', 'Time', 'Course Code', 'Course Name'],
+            ['DCIT (65)', '2026-12-01', '09:00 - 10:00', 'ICT 101', 'Networks'],
+            ['BAE (54)', '2026-12-02', '10:00 - 11:00', 'AEU 101', 'Design'],
+            ['BCIT (20)', '2026-12-03', '11:00 - 12:00', 'ICT 201', 'Programming'],
+        ])])
+        for cohort, expected_code in (
+            ('DCIT (65)', 'ICT 101'), ('BAE (54)', 'AEU 101'), ('BCIT (20)', 'ICT 201'),
+        ):
+            with self.subTest(cohort=cohort):
+                result = extract_exam_timetable(workbook, cohort)
+                self.assertEqual([record.course_code for record in result], [expected_code])
+
     def test_cohort_normalization_handles_case_punctuation_spaces_and_counts(self):
         self.assertEqual(normalize_cohort('  batf-stream   a (200) '), 'BATF STREAM A')
         self.assertEqual(normalize_cohort('B.A.E (65)'), 'BAE')
@@ -122,6 +137,24 @@ class ExamWorkbookServiceTests(SimpleTestCase):
     def test_unrecognized_layout_is_rejected_instead_of_ignored(self):
         workbook = make_exam_workbook([('Sheet1', [['Notes'], ['Exam date TBD']])])
         with self.assertRaisesRegex(ExamTimetableError, 'No supported examination table'):
+            inspect_exam_workbook(workbook)
+
+    def test_row_workbook_inspection_loads_and_scans_the_workbook_once(self):
+        workbook = make_exam_workbook([('Examinations', [
+            ['Programme', 'Date', 'Time', 'Course Code', 'Course Name'],
+            ['BAE (54)', '2026-12-01', '09:00 - 11:00', 'AEU 08101', 'Automobile Design'],
+        ])])
+        with patch.object(services, 'load_workbook', wraps=services.load_workbook) as load_workbook:
+            inspection = inspect_exam_workbook(workbook)
+        self.assertEqual(inspection['workbook_format'], 'row_oriented')
+        load_workbook.assert_called_once()
+
+    def test_supported_exam_table_without_cohort_is_reported_as_missing_cohort(self):
+        workbook = make_exam_workbook([('Examinations', [
+            ['Date', 'Time', 'Course Code', 'Course Name'],
+            ['2026-12-01', '09:00 - 11:00', 'AEU 08101', 'Automobile Design'],
+        ])])
+        with self.assertRaisesRegex(ExamTimetableError, 'missing cohort information'):
             inspect_exam_workbook(workbook)
 
     def test_grid_workbook_is_supported_and_keeps_exam_venue_in_its_time_cell(self):
@@ -328,10 +361,9 @@ class ExamApiTests(SimpleTestCase):
         self.assertTrue(response.content.startswith(b'%PDF-'))
         self.assertEqual(response['Content-Type'], 'application/pdf')
         self.assertIn('DEMO_TEST01_BAE65_SAMPLE.pdf', response['Content-Disposition'])
-        self.assertEqual(
-            views.api_demo_exam_timetable_pdf(request, 'test2').status_code,
-            404,
-        )
+        rejected = views.api_demo_exam_timetable_pdf(request, 'test2')
+        self.assertEqual(rejected.status_code, 404)
+        self.assertEqual(rejected['X-Error-ID'], json.loads(rejected.content)['error_id'])
 
     def test_unauthorized_founder_source_request_is_rejected_before_storage(self):
         request = self.factory.delete('/api/founder/exam-timetable-source/test1/')
@@ -360,6 +392,7 @@ class ExamApiTests(SimpleTestCase):
         request = self.factory.post('/api/founder/exam-timetable-source/test1/')
         request.user = self.staff
         request.tenant = self.public_tenant
+        error_ids = []
         for filename, contents in (('legacy.xls', b'not an xls'), ('broken.xlsx', b'not a workbook')):
             request.FILES['file'] = SimpleUploadedFile(filename, contents)
             with patch.object(views, 'schema_context', return_value=nullcontext()):
@@ -367,6 +400,60 @@ class ExamApiTests(SimpleTestCase):
             with self.subTest(filename=filename):
                 self.assertEqual(response.status_code, 400)
                 self.assertFalse(json.loads(response.content)['success'])
+                self.assertTrue(json.loads(response.content)['error_id'].startswith('UNI-EXAM-'))
+                self.assertEqual(response['X-Error-ID'], json.loads(response.content)['error_id'])
+                error_ids.append(json.loads(response.content)['error_id'])
+        self.assertEqual(len(set(error_ids)), 2)
+
+    def test_missing_upload_has_correlated_json_error(self):
+        request = self.factory.post('/api/founder/exam-timetable-source/test1/')
+        request.user = self.staff
+        request.tenant = self.public_tenant
+        with patch.object(views, 'schema_context', return_value=nullcontext()):
+            response = views.api_founder_exam_timetable_source(request, 'test1')
+        payload = json.loads(response.content)
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(payload['error_code'], 'EXAM_FILE_MISSING')
+        self.assertEqual(payload['stage'], 'upload_validation')
+        self.assertEqual(response['X-Error-ID'], payload['error_id'])
+
+    def test_storage_failure_has_error_id_and_preserves_failure_stage(self):
+        workbook = make_exam_workbook([('BAE', [
+            ['Date', 'Time', 'Course Code', 'Course Name'],
+            ['2026-12-01', '09:00 - 11:00', 'AEU 08101', 'Automobile Design'],
+        ])])
+        request = self.factory.post('/api/founder/exam-timetable-source/test1/')
+        request.user = self.staff
+        request.tenant = self.public_tenant
+        request.FILES['file'] = SimpleUploadedFile('test1.xlsx', workbook)
+        with patch.object(views, 'schema_context', return_value=nullcontext()), patch.object(
+            views, '_store_new_source_file', side_effect=OSError('storage unavailable')
+        ):
+            response = views.api_founder_exam_timetable_source(request, 'test1')
+        payload = json.loads(response.content)
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(payload['error_code'], 'EXAM_STORAGE_UPDATE_FAILED')
+        self.assertEqual(payload['stage'], 'storage_or_database_update')
+        self.assertEqual(response['X-Error-ID'], payload['error_id'])
+
+    def test_database_failure_has_correlated_error_id(self):
+        workbook = make_exam_workbook([('BAE', [
+            ['Date', 'Time', 'Course Code', 'Course Name'],
+            ['2026-12-01', '09:00 - 11:00', 'AEU 08101', 'Automobile Design'],
+        ])])
+        request = self.factory.post('/api/founder/exam-timetable-source/ue/')
+        request.user = self.staff
+        request.tenant = self.public_tenant
+        request.FILES['file'] = SimpleUploadedFile('ue.xlsx', workbook)
+        with patch.object(views, 'schema_context', return_value=nullcontext()), patch.object(
+            views, '_store_new_source_file', side_effect=views.DatabaseError('database unavailable')
+        ):
+            response = views.api_founder_exam_timetable_source(request, 'ue')
+        payload = json.loads(response.content)
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(payload['error_code'], 'EXAM_DATABASE_UPDATE_FAILED')
+        self.assertEqual(payload['stage'], 'database_update')
+        self.assertEqual(response['X-Error-ID'], payload['error_id'])
 
     def test_oversized_upload_is_rejected_without_reading_its_content(self):
         request = self.factory.post('/api/founder/exam-timetable-source/test1/')
@@ -405,6 +492,84 @@ class ExamApiTests(SimpleTestCase):
         self.assertEqual(json.loads(response.content)['data']['version'], 2)
         self.assertEqual(json.loads(response.content)['data']['type'], 'test2')
         sources.assert_called_once()
+
+    def test_supplementary_upload_is_an_independent_fourth_source(self):
+        workbook = make_exam_workbook([('BAE', [
+            ['Date', 'Time', 'Course Code', 'Course Name'],
+            ['2026-12-01', '09:00 - 11:00', 'AEU 08101', 'Automobile Design'],
+        ])])
+        request = self.factory.post('/api/founder/exam-timetable-source/supplementary/')
+        request.user = self.staff
+        request.tenant = self.public_tenant
+        request.FILES['file'] = SimpleUploadedFile('supplementary.xlsx', workbook)
+        source = SimpleNamespace(
+            type='supplementary', file=SimpleNamespace(name='safe.xlsx'), original_filename='supplementary.xlsx',
+            version=4, uploaded_at=None,
+        )
+        metadata = {
+            key: {'type': key, 'filename': None, 'version': 0, 'uploaded_at': None, 'has_file': False}
+            for key in ('test1', 'test2', 'ue', 'supplementary')
+        }
+        metadata['supplementary'].update(filename='supplementary.xlsx', version=4, has_file=True)
+        with patch.object(views, 'schema_context', return_value=nullcontext()), patch.object(
+            views, '_store_new_source_file', return_value=source
+        ) as store, patch.object(views, 'exam_sources_metadata', return_value=metadata):
+            response = views.api_founder_exam_timetable_source(request, 'supplementary')
+        payload = json.loads(response.content)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(payload['data']['type'], 'supplementary')
+        self.assertEqual(payload['data']['version'], 4)
+        store.assert_called_once()
+        self.assertEqual(store.call_args.args[0], 'supplementary')
+
+    def test_all_four_exam_source_types_accept_and_keep_independent_metadata(self):
+        workbook = make_exam_workbook([('BAE', [
+            ['Date', 'Time', 'Course Code', 'Course Name'],
+            ['2026-12-01', '09:00 - 11:00', 'AEU 08101', 'Automobile Design'],
+        ])])
+        for version, exam_type in enumerate(('test1', 'test2', 'ue', 'supplementary'), start=1):
+            with self.subTest(exam_type=exam_type):
+                request = self.factory.post(f'/api/founder/exam-timetable-source/{exam_type}/')
+                request.user = self.staff
+                request.tenant = self.public_tenant
+                request.FILES['file'] = SimpleUploadedFile(f'{exam_type}.xlsx', workbook)
+                source = SimpleNamespace(type=exam_type, file=SimpleNamespace(name='safe.xlsx'))
+                metadata = {
+                    key: {'type': key, 'filename': None, 'version': 0, 'uploaded_at': None, 'has_file': False}
+                    for key in ('test1', 'test2', 'ue', 'supplementary')
+                }
+                metadata[exam_type].update(filename=f'{exam_type}.xlsx', version=version, has_file=True)
+                with patch.object(views, 'schema_context', return_value=nullcontext()), patch.object(
+                    views, '_store_new_source_file', return_value=source
+                ) as store, patch.object(views, 'exam_sources_metadata', return_value=metadata):
+                    response = views.api_founder_exam_timetable_source(request, exam_type)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(json.loads(response.content)['data']['type'], exam_type)
+                self.assertEqual(json.loads(response.content)['data']['version'], version)
+                store.assert_called_once()
+                self.assertEqual(store.call_args.args[0], exam_type)
+
+    def test_upload_stage_timings_and_workbook_metadata_are_logged(self):
+        workbook = make_exam_workbook([('BAE', [
+            ['Date', 'Time', 'Course Code', 'Course Name'],
+            ['2026-12-01', '09:00 - 11:00', 'AEU 08101', 'Automobile Design'],
+        ])])
+        request = self.factory.post('/api/founder/exam-timetable-source/test1/')
+        request.user = self.staff
+        request.tenant = self.public_tenant
+        request.FILES['file'] = SimpleUploadedFile('test1.xlsx', workbook)
+        metadata = {key: {'type': key, 'has_file': key == 'test1', 'version': 1, 'filename': 'test1.xlsx'} for key in ('test1', 'test2', 'ue', 'supplementary')}
+        with patch.object(views, 'schema_context', return_value=nullcontext()), patch.object(
+            views, '_store_new_source_file', return_value=SimpleNamespace(type='test1')
+        ), patch.object(views, 'exam_sources_metadata', return_value=metadata), self.assertLogs('exams.views', level='INFO') as logs:
+            response = views.api_founder_exam_timetable_source(request, 'test1')
+        self.assertEqual(response.status_code, 200)
+        event = json.loads(next(line for line in logs.output if 'exam_timetable_upload ' in line).split('exam_timetable_upload ', 1)[1])
+        self.assertEqual(event['source_type'], 'test1')
+        self.assertGreater(event['upload_size_bytes'], 0)
+        self.assertEqual(event['worksheet_count'], 1)
+        for timing in ('request_receive_ms', 'bytes_read_ms', 'zip_validation_ms', 'workbook_load_ms', 'grid_scan_ms', 'cohort_validation_ms', 'workbook_inspection_ms', 'workbook_processing_ms', 'total_request_ms'):
+            self.assertIn(timing, event)
 
     def test_grid_xlsx_upload_is_accepted_for_founder_source(self):
         request = self.factory.post('/api/founder/exam-timetable-source/test1/')
@@ -452,6 +617,59 @@ class ExamApiTests(SimpleTestCase):
         self.assertEqual(response['Content-Type'], 'application/pdf')
         self.assertIn('BAE_TEST1_v3.pdf', response['Content-Disposition'])
         tenant_state_manager.filter.assert_called_once_with(pk=1)
+
+    def test_supplementary_pdf_contains_selected_course_name_and_uses_its_source_version(self):
+        workbook = make_exam_workbook([('Examinations', [
+            ['Programme', 'Date', 'Time', 'Course Code', 'Course Name', 'Venue'],
+            ['DCIT (65)', '2026-12-01', '09:00 - 11:00', 'ICT 101', 'Computer Networks', 'Hall A'],
+        ])])
+        tenant_state_manager = Mock()
+        tenant_state_manager.filter.return_value.values.return_value.first.return_value = {'state': {'cohort': 'DCIT (65)'}}
+        source = SimpleNamespace(
+            file=SimpleNamespace(open=Mock(return_value=__import__('contextlib').nullcontext(BytesIO(workbook)))),
+            version=9,
+        )
+        source_manager = Mock()
+        source_manager.filter.return_value.first.return_value = source
+        request = self.factory.get('/api/timetable/exam-pdf/supplementary/')
+        request.tenant = SimpleNamespace(schema_name='tenant_dcit')
+        with patch.object(views, 'schema_context', return_value=nullcontext()), patch.object(
+            views.TenantTimetableState, 'objects', tenant_state_manager
+        ), patch.object(FounderExamTimetableSource, 'objects', source_manager), patch.object(
+            views.cache, 'get', return_value=None
+        ), patch.object(views.cache, 'set'):
+            response = views.api_tenant_exam_timetable_pdf(request, 'supplementary')
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('DCIT_SUPPLEMENTARY_v9.pdf', response['Content-Disposition'])
+        self.assertTrue(response.content.startswith(b'%PDF-'))
+        extracted = subprocess.run(['pdftotext', '-layout', '-', '-'], input=response.content, capture_output=True, check=True).stdout.decode()
+        self.assertIn('Course / Cohort: DCIT (65)', extracted)
+        self.assertIn('Computer Networks', extracted)
+
+    def test_all_four_exam_types_generate_distinct_versioned_pdfs(self):
+        workbook = make_exam_workbook([('Examinations', [
+            ['Programme', 'Date', 'Time', 'Course Code', 'Course Name', 'Venue'],
+            ['BCIT (20)', '2026-12-01', '09:00 - 11:00', 'ICT 201', 'Programming', 'Hall B'],
+        ])])
+        tenant_state_manager = Mock()
+        tenant_state_manager.filter.return_value.values.return_value.first.return_value = {'state': {'cohort': 'BCIT (20)'}}
+        for version, exam_type in enumerate(('test1', 'test2', 'ue', 'supplementary'), start=1):
+            source_manager = Mock()
+            source_manager.filter.return_value.first.return_value = SimpleNamespace(
+                file=SimpleNamespace(open=Mock(return_value=__import__('contextlib').nullcontext(BytesIO(workbook)))),
+                version=version,
+            )
+            request = self.factory.get(f'/api/timetable/exam-pdf/{exam_type}/')
+            request.tenant = SimpleNamespace(schema_name='tenant_bcit')
+            with self.subTest(exam_type=exam_type), patch.object(
+                views, 'schema_context', return_value=nullcontext()
+            ), patch.object(views.TenantTimetableState, 'objects', tenant_state_manager), patch.object(
+                FounderExamTimetableSource, 'objects', source_manager
+            ), patch.object(views.cache, 'get', return_value=None), patch.object(views.cache, 'set'):
+                response = views.api_tenant_exam_timetable_pdf(request, exam_type)
+            self.assertEqual(response.status_code, 200)
+            self.assertTrue(response.content.startswith(b'%PDF-'))
+            self.assertIn(f'BCIT_TEST{version}_v{version}.pdf' if exam_type.startswith('test') else f'BCIT_{exam_type.upper()}_v{version}.pdf', response['Content-Disposition'])
 
     def test_grid_pdf_endpoint_returns_the_tenants_cohort_grid(self):
         workbook = make_grid_workbook()
@@ -524,6 +742,8 @@ class ExamApiTests(SimpleTestCase):
         ), patch.object(FounderExamTimetableSource, 'objects', source_manager):
             response = views.api_tenant_exam_timetable_pdf(request, 'test1')
         self.assertEqual(response.status_code, 400)
+        self.assertIn('error_id', json.loads(response.content))
+        self.assertEqual(response['X-Error-ID'], json.loads(response.content)['error_id'])
         source_manager.filter.assert_not_called()
 
     def test_pdf_requires_a_tenant_and_rejects_unknown_type(self):

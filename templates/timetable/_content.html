@@ -95,6 +95,8 @@
       <a class="exam-download-button" id="demoTest1Download" href="{% url 'api_demo_exam_timetable_pdf' exam_type='test1' %}" download="DEMO_TEST01_BAE65_SAMPLE.pdf">Test 01</a>
       <button type="button" class="exam-download-button" disabled aria-label="Test 02 preview is not available">Test 02</button>
       <button type="button" class="exam-download-button" disabled aria-label="UE preview is not available">UE</button>
+      <button type="button" class="exam-download-button" disabled aria-label="Supplementary preview is not available">Supplementary</button>
+      <span id="examDownloadStatus" role="status" aria-live="polite" hidden></span>
       {% else %}
       <button type="button" class="exam-download-button" data-exam-download="test1" hidden>Test 1 <span class="exam-new-badge" data-exam-new="test1" hidden>NEW</span></button>
       <button type="button" class="exam-download-button" data-exam-download="test2" hidden>Test 2 <span class="exam-new-badge" data-exam-new="test2" hidden>NEW</span></button>

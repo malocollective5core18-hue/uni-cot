@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time
 from io import BytesIO
 import re
+import time as monotonic_time
 import unicodedata
 from zipfile import BadZipFile, ZipFile
 
@@ -75,6 +76,7 @@ TIME_RANGE = re.compile(
     r'^\s*(\d{1,2}(?::\d{2})?\s*(?:AM|PM)?)\s*(?:-|–|—|\bto\b)\s*'
     r'(\d{1,2}(?::\d{2})?\s*(?:AM|PM)?)\s*$', re.I,
 )
+EXAM_TYPE_LABELS = dict(FounderExamTimetableSource.TYPE_CHOICES)
 
 
 def exam_sources_metadata():
@@ -128,7 +130,8 @@ def _header_field(value):
     return None
 
 
-def _load_exam_workbook(file_bytes, *, read_only=False):
+def _load_exam_workbook(file_bytes, *, read_only=False, metrics=None):
+    zip_started = monotonic_time.perf_counter()
     try:
         with ZipFile(BytesIO(file_bytes)) as archive:
             names = set(archive.namelist())
@@ -136,31 +139,43 @@ def _load_exam_workbook(file_bytes, *, read_only=False):
                 raise ExamTimetableError('Upload a valid .xlsx examination workbook.')
             if sum(item.file_size for item in archive.infolist()) > 120 * 1024 * 1024:
                 raise ExamTimetableError('The expanded workbook is too large to process safely.')
+        if metrics is not None:
+            metrics['zip_validation_ms'] = round((monotonic_time.perf_counter() - zip_started) * 1000, 2)
+        load_started = monotonic_time.perf_counter()
         workbook = load_workbook(BytesIO(file_bytes), read_only=read_only, data_only=True)
+        if metrics is not None:
+            metrics['workbook_load_ms'] = round((monotonic_time.perf_counter() - load_started) * 1000, 2)
     except ExamTimetableError:
         raise
-    except (BadZipFile, OSError, ValueError, KeyError) as exc:
+    except (BadZipFile, OSError, ValueError, KeyError, TypeError, IndexError) as exc:
         raise ExamTimetableError('The uploaded .xlsx workbook is damaged or unsupported.') from exc
     if not workbook.worksheets:
         raise ExamTimetableError('The workbook does not contain a worksheet.')
     return workbook
 
 
-def inspect_exam_workbook(file_bytes):
+def inspect_exam_workbook(file_bytes, metrics=None):
     """Reject workbooks without both an exam table and a supported cohort key."""
-    if _find_grid_sections(file_bytes):
-        return
-    workbook = _load_exam_workbook(file_bytes)
-    supported_table = any(
-        'cohort' in columns or _sheet_cohort(sheet.title)
-        for sheet in workbook.worksheets
-        for _header_index, columns in _find_header_rows(sheet)
-    )
+    stats = metrics if metrics is not None else {}
+    inspection_started = monotonic_time.perf_counter()
+    grid_sections = _find_grid_sections(file_bytes, stats)
+    if grid_sections:
+        stats['workbook_format'] = 'grid'
+        stats['workbook_inspection_ms'] = round((monotonic_time.perf_counter() - inspection_started) * 1000, 2)
+        return stats
+    supported_table = stats.get('has_supported_row_table', False)
     if not supported_table:
+        if stats.get('has_table_without_cohort') or stats.get('has_grid_without_cohort'):
+            raise ExamTimetableError(
+                'The examination workbook is missing cohort information. Add a cohort column, a cohort label above each grid, or a cohort name to the worksheet title.'
+            )
         raise ExamTimetableError(
             'No supported examination table and cohort key were found. Include columns for cohort, date, '
             'course code or course name, and exam time, or name each worksheet for its cohort.'
         )
+    stats['workbook_format'] = 'row_oriented'
+    stats['workbook_inspection_ms'] = round((monotonic_time.perf_counter() - inspection_started) * 1000, 2)
+    return stats
 
 
 def _grid_times(row):
@@ -179,16 +194,44 @@ def _is_exam_day(value):
     ))
 
 
-def _find_grid_sections(file_bytes):
+def _find_grid_sections(file_bytes, metrics=None):
     """Read timetable-shaped workbooks without expanding their many Excel merges."""
-    workbook = _load_exam_workbook(file_bytes, read_only=True)
+    scan_started = monotonic_time.perf_counter()
+    workbook = _load_exam_workbook(file_bytes, read_only=True, metrics=metrics)
     sections = []
+    has_supported_row_table = False
+    has_table_without_cohort = False
+    has_grid_without_cohort = False
+    cohort_validation_ms = 0.0
     try:
+        if metrics is not None:
+            metrics['worksheet_count'] = len(workbook.worksheets)
         for sheet in workbook.worksheets:
             rows = list(sheet.iter_rows(values_only=True))
+            sheet_has_cohort = bool(_sheet_cohort(sheet.title))
+            cohort_started = monotonic_time.perf_counter()
+            for row in rows:
+                columns = {}
+                for column_index, value in enumerate(row):
+                    field = _header_field(value)
+                    if field and field not in columns:
+                        columns[field] = column_index
+                has_timing = 'time' in columns or ('start' in columns and 'end' in columns)
+                has_table = 'date' in columns and ('code' in columns or 'name' in columns) and has_timing
+                if has_table:
+                    if 'cohort' in columns or sheet_has_cohort:
+                        has_supported_row_table = True
+                        break
+                    has_table_without_cohort = True
+            cohort_validation_ms += (monotonic_time.perf_counter() - cohort_started) * 1000
             headers = [(index, _grid_times(row)) for index, row in enumerate(rows)]
             headers = [(index, times) for index, times in headers if times]
             for header_position, (header_index, columns) in enumerate(headers):
+                if header_index >= 1:
+                    candidate_row = rows[header_index - 1]
+                    candidate_cohort = _cell_text(candidate_row[1] if len(candidate_row) > 1 else '')
+                    if not candidate_cohort and not sheet_has_cohort:
+                        has_grid_without_cohort = True
                 if header_index < 1:
                     continue
                 cohort_row = rows[header_index - 1]
@@ -242,6 +285,12 @@ def _find_grid_sections(file_bytes):
                     })
     finally:
         workbook.close()
+        if metrics is not None:
+            metrics['grid_scan_ms'] = round((monotonic_time.perf_counter() - scan_started) * 1000, 2)
+            metrics['has_supported_row_table'] = has_supported_row_table
+            metrics['has_table_without_cohort'] = has_table_without_cohort
+            metrics['has_grid_without_cohort'] = has_grid_without_cohort
+            metrics['cohort_validation_ms'] = round(cohort_validation_ms, 2)
     return sections
 
 
@@ -371,6 +420,7 @@ def extract_cohort_records(file_bytes, cohort):
     """Extract strict row-oriented tables with a cohort column or cohort sheet."""
     workbook = _load_exam_workbook(file_bytes)
     tables = [(sheet, _expanded_rows(sheet), _find_header_rows(sheet)) for sheet in workbook.worksheets]
+    workbook.close()
     candidates = []
     for sheet, rows, headers in tables:
         candidates.append(_sheet_cohort(sheet.title))
@@ -456,7 +506,7 @@ def build_exam_pdf(records, cohort, exam_type, version):
     except ImportError as exc:
         raise RuntimeError('PDF generation is unavailable because ReportLab is not installed.') from exc
 
-    exam_labels = {'test1': 'Test 1', 'test2': 'Test 2', 'ue': 'UE'}
+    exam_labels = EXAM_TYPE_LABELS
     page_size = A4
     output = BytesIO()
     styles = getSampleStyleSheet()
@@ -473,7 +523,7 @@ def build_exam_pdf(records, cohort, exam_type, version):
     story = [
         Paragraph('UNI-COT', ParagraphStyle('Brand', parent=title_style, fontSize=10, leading=12, textColor=colors.HexColor('#0f766e'))),
         Paragraph(f'{exam_labels[exam_type]} Examination Timetable', title_style),
-        Paragraph(f'Cohort: {_escape_pdf(cohort)} &nbsp;&nbsp; | &nbsp;&nbsp; Source version: {version} &nbsp;&nbsp; | &nbsp;&nbsp; Generated: {timezone.localdate():%d %B %Y}', subtitle_style),
+        Paragraph(f'Course / Cohort: {_escape_pdf(cohort)} &nbsp;&nbsp; | &nbsp;&nbsp; Source version: {version} &nbsp;&nbsp; | &nbsp;&nbsp; Generated: {timezone.localdate():%d %B %Y}', subtitle_style),
         Spacer(1, 7 * mm),
     ]
     headers = ['Date', 'Day', 'Time', 'Course code', 'Course name', 'Venue']
@@ -528,7 +578,7 @@ def build_exam_grid_pdf(timetable, exam_type, version):
     except ImportError as exc:
         raise RuntimeError('PDF generation is unavailable because ReportLab is not installed.') from exc
 
-    exam_labels = {'test1': 'Test 1', 'test2': 'Test 2', 'ue': 'UE'}
+    exam_labels = EXAM_TYPE_LABELS
     label = exam_labels.get(exam_type, 'Examination')
     visible_slots = tuple(range(len(timetable.time_slots)))
     cell_font_size = 6
@@ -580,7 +630,7 @@ def build_exam_grid_pdf(timetable, exam_type, version):
     if subtitle:
         story.append(Paragraph(subtitle, sample_heading_style))
     story.append(Paragraph(
-        f'{label} &nbsp; • &nbsp; Cohort: {_escape_pdf(timetable.cohort)}'
+        f'{label} &nbsp; • &nbsp; Course / Cohort: {_escape_pdf(timetable.cohort)}'
         f' &nbsp; • &nbsp; {_escape_pdf(version_label)}', sub_style,
     ))
     table_data = [[Paragraph('DAY / DATE', header_style)]]
@@ -657,7 +707,7 @@ def _office_exam_heading(title, exam_type):
     if not institution:
         return source_title, ''
     test = re.search(r'\bTEST\s*(IV|III|II|I|\d+)\b', source_title, re.I)
-    exam_label = f'TEST {test.group(1).upper()}' if test else {'ue': 'UE'}.get(exam_type, 'EXAMINATION')
+    exam_label = f'TEST {test.group(1).upper()}' if test else {'ue': 'UE', 'supplementary': 'SUPPLEMENTARY'}.get(exam_type, 'EXAMINATION')
     semester_label = f'{semester.group(1).upper()} SEMESTER'
     academic_year = f'YEAR {year.group(1)}/{year.group(2)}'
     subtitle = f'{_escape_pdf(semester_label)} &nbsp;&nbsp;&nbsp; {_escape_pdf(exam_label)} &nbsp;&nbsp;&nbsp; {_escape_pdf(academic_year)}'

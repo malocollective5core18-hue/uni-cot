@@ -1545,6 +1545,27 @@ class CompanyShowcaseTemplateTests(TestCase):
 
 
 class TenantLivePollingTemplateTests(SimpleTestCase):
+    def test_selected_timetable_course_is_used_in_footer_and_download_title(self):
+        dashboard = (settings.BASE_DIR / 'templates' / 'system_index.html').read_text()
+        scripts = (settings.BASE_DIR / 'templates' / 'timetable/_scripts.html').read_text()
+        self.assertIn('id="selectedCourseFooter"', dashboard)
+        self.assertIn('state.published && selectedCourseName ? selectedCourseName : selectedCourseFooter.dataset.defaultCourse', scripts)
+        self.assertIn('${state.cohort} Academic Timetable', scripts)
+        self.assertIn('document.title = `${String(state.cohort', scripts)
+
+    def test_founder_exam_upload_has_real_progress_cancel_and_error_id_controls(self):
+        source = (settings.BASE_DIR / 'templates' / 'admin_only/founder_SAAS_system_control.html').read_text()
+        self.assertIn('new XMLHttpRequest()', source)
+        self.assertIn('xhr.upload.onprogress', source)
+        self.assertIn('100% transferred · validating workbook, inspecting exam sections, and saving securely', source)
+        self.assertIn('data-exam-cancel="{{ source.type }}"', source)
+        self.assertIn('activeRequest.xhr.abort()', source)
+        self.assertIn('refreshExamSourceAfterCancel', source)
+        self.assertIn('data-copy-exam-error="{{ source.type }}"', source)
+        self.assertIn('navigator.clipboard.writeText(errorId)', source)
+        self.assertIn('exam-download-button[aria-busy="true"]::after', (settings.BASE_DIR / 'templates/timetable/_styles.html').read_text())
+        self.assertIn('data-exam-download="supplementary"', (settings.BASE_DIR / 'templates/timetable/_content.html').read_text())
+
     def test_browser_local_demo_script_is_discoverable_by_collectstatic(self):
         found = finders.find('js/public-timetable-demo.js')
         self.assertEqual(

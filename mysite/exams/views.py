@@ -1,9 +1,12 @@
 import logging
+import json
 import re
 from pathlib import Path
+import time as monotonic_time
 from uuid import uuid4
 
 from django.core.cache import cache
+from django.core.exceptions import RequestDataTooBig
 from django.core.files.base import ContentFile
 from django.db import DatabaseError, transaction
 from django.http import HttpResponse, JsonResponse
@@ -83,12 +86,20 @@ def _demo_test1_timetable():
 def api_demo_exam_timetable_pdf(request, exam_type):
     """Return the fixed BAE (65) sample without tenant or database reads."""
     if exam_type != 'test1':
-        return JsonResponse({'success': False, 'error': 'Only the Test 01 demo preview is available.'}, status=404)
+        return _exam_error_response(
+            'Only the Test 01 demo preview is available.',
+            'EXAM_DEMO_SOURCE_NOT_FOUND', 'demo_source_lookup', 404,
+        )
     try:
         pdf_bytes = build_exam_grid_pdf(_demo_test1_timetable(), 'test1', 'SAMPLE PREVIEW')
     except Exception:
-        logger.exception('Could not render the public Test 01 sample PDF')
-        return JsonResponse({'success': False, 'error': 'The Test 01 sample PDF is temporarily unavailable.'}, status=503)
+        error_id = _new_exam_error_id()
+        logger.exception('Could not render the public Test 01 sample PDF error_id=%s', error_id)
+        return _exam_error_response(
+            'The Test 01 sample PDF is temporarily unavailable.',
+            'EXAM_DEMO_PDF_GENERATION_FAILED', 'pdf_generation', 503,
+            error_id=error_id,
+        )
     response = HttpResponse(pdf_bytes, content_type='application/pdf')
     response['Content-Disposition'] = 'attachment; filename="DEMO_TEST01_BAE65_SAMPLE.pdf"'
     response['Cache-Control'] = 'public, max-age=3600'
@@ -104,7 +115,7 @@ def _delete_storage_file(storage, name):
         logger.exception('Failed to remove a superseded examination workbook from storage')
 
 
-def _validate_upload(upload):
+def _validate_upload(upload, metrics=None):
     if not upload:
         raise ExamTimetableError('Choose an .xlsx examination timetable.')
     filename = Path((upload.name or '').replace('\\', '/')).name
@@ -112,33 +123,52 @@ def _validate_upload(upload):
         raise ExamTimetableError('Only .xlsx workbooks are supported. Legacy .xls files are not supported.')
     if upload.size > MAX_UPLOAD_BYTES:
         raise ExamTimetableError('Examination workbooks must be 25 MB or smaller.')
+    read_started = monotonic_time.perf_counter()
     contents = upload.read(MAX_UPLOAD_BYTES + 1)
+    if metrics is not None:
+        metrics['bytes_read_ms'] = round((monotonic_time.perf_counter() - read_started) * 1000, 2)
+        metrics['upload_size_bytes'] = len(contents)
     if len(contents) > MAX_UPLOAD_BYTES:
         raise ExamTimetableError('Examination workbooks must be 25 MB or smaller.')
     if not contents.startswith(b'PK\x03\x04'):
         raise ExamTimetableError('The uploaded file is not a valid .xlsx workbook.')
-    inspect_exam_workbook(contents)
-    return filename, contents
+    inspection_started = monotonic_time.perf_counter()
+    try:
+        inspection = inspect_exam_workbook(contents, metrics)
+    finally:
+        if metrics is not None:
+            metrics['workbook_processing_ms'] = round((monotonic_time.perf_counter() - inspection_started) * 1000, 2)
+    return filename, contents, inspection
 
 
-def _store_new_source_file(source_type, filename, contents, uploaded_by_id):
+def _store_new_source_file(source_type, filename, contents, uploaded_by_id, metrics=None):
     field = FounderExamTimetableSource._meta.get_field('file')
     storage = field.storage
     path = f'system/exam_timetables/{source_type}-{uuid4().hex}.xlsx'
-    stored_name = storage.save(path, ContentFile(contents))
+    storage_started = monotonic_time.perf_counter()
+    try:
+        stored_name = storage.save(path, ContentFile(contents))
+    finally:
+        if metrics is not None:
+            metrics['storage_upload_ms'] = round((monotonic_time.perf_counter() - storage_started) * 1000, 2)
     old_name = None
     try:
-        with transaction.atomic():
-            source, _created = FounderExamTimetableSource.objects.select_for_update().get_or_create(
-                type=source_type,
-            )
-            old_name = source.file.name if source.file else None
-            source.file.name = stored_name
-            source.original_filename = filename[:255]
-            source.version += 1
-            source.uploaded_by_id = uploaded_by_id
-            source.uploaded_at = timezone.now()
-            source.save(update_fields=('file', 'original_filename', 'version', 'uploaded_by_id', 'uploaded_at'))
+        database_started = monotonic_time.perf_counter()
+        try:
+            with transaction.atomic():
+                source, _created = FounderExamTimetableSource.objects.select_for_update().get_or_create(
+                    type=source_type,
+                )
+                old_name = source.file.name if source.file else None
+                source.file.name = stored_name
+                source.original_filename = filename[:255]
+                source.version += 1
+                source.uploaded_by_id = uploaded_by_id
+                source.uploaded_at = timezone.now()
+                source.save(update_fields=('file', 'original_filename', 'version', 'uploaded_by_id', 'uploaded_at'))
+        finally:
+            if metrics is not None:
+                metrics['database_update_ms'] = round((monotonic_time.perf_counter() - database_started) * 1000, 2)
         transaction.on_commit(lambda: _delete_storage_file(storage, old_name))
     except Exception:
         _delete_storage_file(storage, stored_name)
@@ -165,32 +195,119 @@ def _delete_source(source_type):
     return source
 
 
+def _new_exam_error_id():
+    return f'UNI-EXAM-{uuid4().hex.upper()}'
+
+
+def _exam_error_response(message, error_code, stage, status, *, error_id=None, details=None):
+    error_id = error_id or _new_exam_error_id()
+    payload = {
+        'success': False,
+        'error': message,
+        'error_id': error_id,
+        'error_code': error_code,
+        'stage': stage,
+    }
+    if details:
+        payload['details'] = details
+    response = JsonResponse(payload, status=status)
+    response['X-Error-ID'] = error_id
+    logger.warning('exam_request_error %s', json.dumps({
+        'error_id': error_id,
+        'error_code': error_code,
+        'stage': stage,
+        'http_status': status,
+    }, sort_keys=True))
+    return response
+
+
+def _upload_error_info(error):
+    message = str(error)
+    if 'Choose an .xlsx' in message:
+        return 'EXAM_FILE_MISSING', 'upload_validation', 400
+    if '25 MB' in message:
+        return 'EXAM_FILE_TOO_LARGE', 'upload_validation', 413
+    if 'expanded workbook' in message.lower():
+        return 'EXAM_EXPANDED_WORKBOOK_TOO_LARGE', 'zip_validation', 413
+    if 'Only .xlsx' in message:
+        return 'EXAM_UNSUPPORTED_FILE_TYPE', 'file_validation', 400
+    if 'valid .xlsx' in message or 'damaged or unsupported' in message:
+        return 'EXAM_INVALID_XLSX', 'zip_validation', 400
+    if 'worksheet' in message.lower() or 'supported examination table' in message:
+        return 'EXAM_UNSUPPORTED_WORKBOOK_STRUCTURE', 'workbook_inspection', 400
+    if 'cohort' in message.lower():
+        return 'EXAM_COHORT_INFORMATION_MISSING', 'cohort_validation', 400
+    return 'EXAM_WORKBOOK_VALIDATION_FAILED', 'workbook_inspection', 400
+
+
+def _log_exam_upload(metrics, *, error_id, source_type, outcome):
+    event = {
+        'event': 'exam_timetable_upload',
+        'error_id': error_id,
+        'source_type': source_type,
+        'outcome': outcome,
+        **metrics,
+    }
+    logger.info('exam_timetable_upload %s', json.dumps(event, sort_keys=True))
+
+
 @require_http_methods(['GET', 'POST', 'DELETE'])
 def api_founder_exam_timetable_source(request, exam_type, *args, **kwargs):
+    request_started = monotonic_time.perf_counter()
+    error_id = _new_exam_error_id()
+    metrics = {
+        'request_content_length_bytes': int(request.META.get('CONTENT_LENGTH') or 0),
+        'request_receive_ms': None,
+    }
     if exam_type not in EXAM_TYPES:
-        return JsonResponse({'success': False, 'error': 'Unknown examination timetable type.'}, status=404)
+        return _exam_error_response('Unknown examination timetable type.', 'EXAM_SOURCE_TYPE_UNKNOWN', 'request_validation', 404, error_id=error_id)
     if not is_public_founder_staff_request(request):
-        return JsonResponse({'success': False, 'error': 'Founder access required.'}, status=403)
+        return _exam_error_response('Founder access required.', 'EXAM_FOUNDER_ACCESS_REQUIRED', 'authorization', 403, error_id=error_id)
 
     try:
         with schema_context('public'):
             if request.method == 'GET':
                 return JsonResponse({'success': True, 'data': exam_sources_metadata()[exam_type]})
             if request.method == 'POST':
-                filename, contents = _validate_upload(request.FILES.get('file'))
-                _store_new_source_file(exam_type, filename, contents, request.user.id)
-                return JsonResponse({'success': True, 'data': exam_sources_metadata()[exam_type]})
+                metrics['source_type'] = exam_type
+                receive_started = monotonic_time.perf_counter()
+                upload = request.FILES.get('file')
+                metrics['request_receive_ms'] = round((monotonic_time.perf_counter() - receive_started) * 1000, 2)
+                metrics['upload_size_bytes'] = getattr(upload, 'size', 0)
+                filename, contents, inspection = _validate_upload(upload, metrics)
+                metrics['worksheet_count'] = inspection.get('worksheet_count', 0)
+                metrics['workbook_format'] = inspection.get('workbook_format', 'unknown')
+                _store_new_source_file(exam_type, filename, contents, request.user.id, metrics)
+                response_data = exam_sources_metadata()[exam_type]
+                metrics['total_request_ms'] = round((monotonic_time.perf_counter() - request_started) * 1000, 2)
+                metrics['request_processing_ms'] = metrics['total_request_ms']
+                _log_exam_upload(metrics, error_id=error_id, source_type=exam_type, outcome='success')
+                return JsonResponse({'success': True, 'data': response_data})
             _delete_source(exam_type)
             return JsonResponse({'success': True, 'data': exam_sources_metadata()[exam_type]})
     except ExamTimetableError as exc:
-        status = 413 if '25 MB' in str(exc) else 400
-        return JsonResponse({'success': False, 'error': str(exc)}, status=status)
+        code, stage, status = _upload_error_info(exc)
+        metrics['total_request_ms'] = round((monotonic_time.perf_counter() - request_started) * 1000, 2)
+        _log_exam_upload(metrics, error_id=error_id, source_type=exam_type, outcome=code)
+        logger.warning('Examination upload rejected error_id=%s type=%s stage=%s message=%s', error_id, exam_type, stage, exc)
+        return _exam_error_response(str(exc), code, stage, status, error_id=error_id, details=str(exc))
+    except RequestDataTooBig:
+        metrics['total_request_ms'] = round((monotonic_time.perf_counter() - request_started) * 1000, 2)
+        _log_exam_upload(metrics, error_id=error_id, source_type=exam_type, outcome='request_too_large')
+        return _exam_error_response('Examination workbooks must be 25 MB or smaller.', 'EXAM_FILE_TOO_LARGE', 'request_receive', 413, error_id=error_id)
     except DatabaseError:
-        logger.exception('Examination timetable source update failed for type=%s', exam_type)
-        return JsonResponse({'success': False, 'error': 'The examination timetable source could not be updated.'}, status=503)
+        metrics['total_request_ms'] = round((monotonic_time.perf_counter() - request_started) * 1000, 2)
+        stage = 'database_read' if request.method == 'GET' else 'database_update'
+        code = 'EXAM_DATABASE_READ_FAILED' if request.method == 'GET' else 'EXAM_DATABASE_UPDATE_FAILED'
+        message = 'The examination timetable source could not be loaded.' if request.method == 'GET' else 'The examination timetable source could not be saved. The existing source remains available.'
+        _log_exam_upload(metrics, error_id=error_id, source_type=exam_type, outcome=code)
+        logger.exception('Examination timetable database operation failed error_id=%s type=%s stage=%s', error_id, exam_type, stage)
+        return _exam_error_response(message, code, stage, 503, error_id=error_id)
     except Exception:
-        logger.exception('Examination timetable storage failed for type=%s', exam_type)
-        return JsonResponse({'success': False, 'error': 'The examination timetable source could not be updated.'}, status=503)
+        metrics['total_request_ms'] = round((monotonic_time.perf_counter() - request_started) * 1000, 2)
+        _log_exam_upload(metrics, error_id=error_id, source_type=exam_type, outcome='unexpected_failure')
+        logger.exception('Unexpected examination timetable upload failure error_id=%s type=%s', error_id, exam_type)
+        return _exam_error_response('The examination timetable source could not be updated.', 'EXAM_STORAGE_UPDATE_FAILED', 'storage_or_database_update', 503, error_id=error_id)
 
 
 def _safe_download_name(cohort, exam_type, version):
@@ -201,12 +318,13 @@ def _safe_download_name(cohort, exam_type, version):
 
 @require_http_methods(['GET'])
 def api_tenant_exam_timetable_pdf(request, exam_type):
+    error_id = _new_exam_error_id()
     if exam_type not in EXAM_TYPES:
-        return JsonResponse({'success': False, 'error': 'Unknown examination timetable type.'}, status=404)
+        return _exam_error_response('Unknown examination timetable type.', 'EXAM_SOURCE_TYPE_UNKNOWN', 'request_validation', 404, error_id=error_id)
     tenant = getattr(request, 'tenant', None)
     schema_name = getattr(tenant, 'schema_name', None)
     if not schema_name or schema_name in {'public', ''}:
-        return JsonResponse({'success': False, 'error': 'A tenant timetable is required.'}, status=400)
+        return _exam_error_response('A tenant timetable is required.', 'EXAM_TENANT_REQUIRED', 'tenant_resolution', 400, error_id=error_id)
 
     try:
         with schema_context(schema_name):
@@ -214,22 +332,22 @@ def api_tenant_exam_timetable_pdf(request, exam_type):
         state = tenant_state.get('state') if tenant_state else None
         cohort = state.get('cohort') if isinstance(state, dict) else None
         if not isinstance(cohort, str) or not normalize_cohort(cohort):
-            return JsonResponse({'success': False, 'error': 'This tenant has not saved a timetable cohort.'}, status=400)
+            return _exam_error_response('This tenant has not saved a timetable cohort.', 'EXAM_COHORT_NOT_CONFIGURED', 'cohort_resolution', 400, error_id=error_id)
 
         with schema_context('public'):
             source = FounderExamTimetableSource.objects.filter(type=exam_type).first()
             if not source or not source.file:
-                return JsonResponse({'success': False, 'error': f'No {EXAM_LABELS[exam_type]} timetable has been uploaded.'}, status=404)
+                return _exam_error_response(f'No {EXAM_LABELS[exam_type]} timetable has been uploaded.', 'EXAM_SOURCE_NOT_FOUND', 'source_lookup', 404, error_id=error_id)
             version = source.version
             try:
                 with source.file.open('rb') as stored_file:
                     workbook_bytes = stored_file.read(MAX_UPLOAD_BYTES + 1)
             except Exception:
-                logger.exception('Could not read examination source type=%s version=%s', exam_type, version)
-                return JsonResponse({'success': False, 'error': 'The examination timetable file is unavailable.'}, status=503)
+                logger.exception('Could not read examination source error_id=%s type=%s version=%s', error_id, exam_type, version)
+                return _exam_error_response('The examination timetable file is unavailable.', 'EXAM_SOURCE_READ_FAILED', 'storage_read', 503, error_id=error_id)
 
         if len(workbook_bytes) > MAX_UPLOAD_BYTES:
-            return JsonResponse({'success': False, 'error': 'The examination timetable file is too large to process.'}, status=422)
+            return _exam_error_response('The examination timetable file is too large to process.', 'EXAM_SOURCE_TOO_LARGE', 'storage_read', 422, error_id=error_id)
         cache_key = f'exam-pdf:{exam_type}:{version}:{normalize_cohort(cohort)}'
         try:
             cached_pdf = cache.get(cache_key)
@@ -245,15 +363,20 @@ def api_tenant_exam_timetable_pdf(request, exam_type):
                 else:
                     pdf_bytes = build_exam_pdf(timetable, cohort, exam_type, version)
             except ExamCohortNotFound as exc:
-                return JsonResponse({'success': False, 'error': str(exc)}, status=404)
+                logger.warning('Exam cohort unmatched error_id=%s type=%s cohort=%s', error_id, exam_type, cohort)
+                return _exam_error_response(str(exc), 'EXAM_COHORT_NOT_FOUND', 'cohort_matching', 404, error_id=error_id, details=str(exc))
             except ExamCohortAmbiguous as exc:
-                logger.warning('Ambiguous exam cohort match type=%s cohort=%r: %s', exam_type, cohort, exc)
-                return JsonResponse({'success': False, 'error': str(exc)}, status=409)
+                logger.warning('Ambiguous exam cohort match error_id=%s type=%s cohort=%s', error_id, exam_type, cohort)
+                return _exam_error_response(str(exc), 'EXAM_COHORT_AMBIGUOUS', 'cohort_matching', 409, error_id=error_id, details=str(exc))
             except ExamTimetableError as exc:
-                return JsonResponse({'success': False, 'error': str(exc)}, status=422)
+                logger.warning('Exam workbook parsing failed error_id=%s type=%s stage=workbook_parsing', error_id, exam_type)
+                return _exam_error_response(str(exc), 'EXAM_WORKBOOK_PARSE_FAILED', 'workbook_parsing', 422, error_id=error_id, details=str(exc))
             except Exception:
-                logger.exception('Failed to parse or render examination PDF type=%s version=%s', exam_type, version)
-                return JsonResponse({'success': False, 'error': 'The examination timetable could not be processed.'}, status=422)
+                logger.exception('Failed to parse or render examination PDF error_id=%s type=%s version=%s', error_id, exam_type, version)
+                return _exam_error_response('The examination timetable could not be processed.', 'EXAM_PDF_GENERATION_FAILED', 'pdf_generation', 500, error_id=error_id)
+            if not pdf_bytes.startswith(b'%PDF-'):
+                logger.error('PDF generator returned invalid content error_id=%s type=%s version=%s', error_id, exam_type, version)
+                return _exam_error_response('The generated examination timetable was not a valid PDF.', 'EXAM_PDF_INVALID', 'pdf_validation', 500, error_id=error_id)
             try:
                 cache.set(cache_key, pdf_bytes, timeout=300)
             except Exception:
@@ -264,5 +387,8 @@ def api_tenant_exam_timetable_pdf(request, exam_type):
         response['X-Exam-Source-Version'] = str(version)
         return response
     except DatabaseError:
-        logger.exception('Examination PDF request failed for tenant schema=%s type=%s', schema_name, exam_type)
-        return JsonResponse({'success': False, 'error': 'The examination timetable is temporarily unavailable.'}, status=503)
+        logger.exception('Examination PDF database failure error_id=%s tenant_schema=%s type=%s', error_id, schema_name, exam_type)
+        return _exam_error_response('The examination timetable is temporarily unavailable.', 'EXAM_DATABASE_READ_FAILED', 'database_read', 503, error_id=error_id)
+    except Exception:
+        logger.exception('Unexpected examination PDF failure error_id=%s tenant_schema=%s type=%s', error_id, schema_name, exam_type)
+        return _exam_error_response('The examination timetable could not be prepared.', 'EXAM_PDF_REQUEST_FAILED', 'pdf_request', 500, error_id=error_id)

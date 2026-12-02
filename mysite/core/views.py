@@ -2108,13 +2108,19 @@ def founder_saas_system_control(request, *args, **kwargs):
             source_rows = exam_sources_metadata()
             context['founder_exam_sources'] = [
                 {**source_rows[source_type], 'label': label}
-                for source_type, label in (('test1', 'Test 1'), ('test2', 'Test 2'), ('ue', 'UE'))
+                for source_type, label in (
+                    ('test1', 'Test 1'), ('test2', 'Test 2'), ('ue', 'UE'),
+                    ('supplementary', 'Supplementary'),
+                )
             ]
     except (DatabaseError, OperationalError, ProgrammingError):
         context['founder_timetable_source'] = None
         context['founder_exam_sources'] = [
             {'type': source_type, 'label': label, 'filename': None, 'version': 0, 'uploaded_at': None, 'has_file': False}
-            for source_type, label in (('test1', 'Test 1'), ('test2', 'Test 2'), ('ue', 'UE'))
+            for source_type, label in (
+                ('test1', 'Test 1'), ('test2', 'Test 2'), ('ue', 'UE'),
+                ('supplementary', 'Supplementary'),
+            )
         ]
     return render(request, 'admin_only/founder_SAAS_system_control.html', context)
 
