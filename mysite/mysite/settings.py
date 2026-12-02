@@ -364,6 +364,13 @@ else:
 
 RING0_API_CACHE_TTL = int(os.getenv('RING0_API_CACHE_TTL', '20'))
 
+# Bound examination workbook work; over-limit uploads fail clearly without
+# silently omitting valid timetable rows.
+EXAM_PDF_MAX_WORKSHEETS = int(os.getenv('EXAM_PDF_MAX_WORKSHEETS', '50'))
+EXAM_PDF_MAX_WORKSHEET_ROWS = int(os.getenv('EXAM_PDF_MAX_WORKSHEET_ROWS', '50000'))
+EXAM_PDF_MAX_WORKSHEET_COLUMNS = int(os.getenv('EXAM_PDF_MAX_WORKSHEET_COLUMNS', '512'))
+EXAM_PDF_MAX_WORKSHEET_CELLS = int(os.getenv('EXAM_PDF_MAX_WORKSHEET_CELLS', '2000000'))
+
 # Realtime uses Redis in production and an isolated in-memory layer for local
 # development. This is independent from the HTTP cache configuration above.
 REALTIME_MAX_SOCKETS_PER_USER = int(os.getenv('REALTIME_MAX_SOCKETS_PER_USER', '5'))

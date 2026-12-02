@@ -1,5 +1,7 @@
+import hashlib
 import logging
 import re
+import time
 import traceback
 from pathlib import Path
 from uuid import uuid4
@@ -24,6 +26,7 @@ from .services import (
     ExamTimetableError,
     build_exam_grid_pdf,
     build_exam_pdf,
+    _cohort_identity,
     exam_sources_metadata,
     extract_exam_timetable,
     inspect_exam_workbook,
@@ -269,8 +272,21 @@ def _exam_pdf_diagnostic_response(request, *, schema_name, exam_type, operation,
     return response
 
 
+def _exam_pdf_cache_key(tenant, schema_name, cohort, exam_type, source):
+    identity = '\x1f'.join(str(value or '') for value in (
+        schema_name,
+        getattr(tenant, 'pk', None),
+        _cohort_identity(cohort),
+        exam_type,
+        getattr(source, 'pk', None),
+        getattr(source, 'version', None),
+        getattr(getattr(source, 'file', None), 'name', None),
+    ))
+    return 'exam-pdf:v2:' + hashlib.sha256(identity.encode('utf-8')).hexdigest()
+
+
 def exam_pdf_unhandled_server_error(request):
-    match = re.search(r'/api/timetable/exam-pdf/(test1|test2|ue)/', request.path or '')
+    match = re.search(r'/api/timetable/exam-pdf/(test1|test2|ue|supplementary)/', request.path or '')
     context = _exam_pdf_request_context(request, match.group(1) if match else 'unknown')
     return _exam_pdf_diagnostic_response(
         request, schema_name=None, exam_type=context['exam_type'],
@@ -283,6 +299,7 @@ def exam_pdf_unhandled_server_error(request):
 @require_http_methods(['GET'])
 def api_tenant_exam_timetable_pdf(request, exam_type):
     _exam_pdf_request_context(request, exam_type)
+    started_at = time.monotonic()
     if exam_type not in EXAM_TYPES:
         return JsonResponse({'success': False, 'error': 'Unknown examination timetable type.'}, status=404)
     tenant = getattr(request, 'tenant', None)
@@ -308,32 +325,50 @@ def api_tenant_exam_timetable_pdf(request, exam_type):
             if not source or not source.file:
                 return JsonResponse({'success': False, 'error': f'No {EXAM_LABELS[exam_type]} timetable has been uploaded.'}, status=404)
             version = source.version
+            source_id = getattr(source, 'pk', None)
+            cache_key = _exam_pdf_cache_key(tenant, schema_name, cohort, exam_type, source)
+            operation = 'pdf_cache_lookup'
+            _exam_pdf_set_operation(request, operation)
             try:
-                operation = 'private_workbook_read'
-                _exam_pdf_set_operation(request, operation)
-                with source.file.open('rb') as stored_file:
-                    workbook_bytes = stored_file.read(MAX_UPLOAD_BYTES + 1)
-            except Exception as exc:
-                return _exam_pdf_diagnostic_response(
-                    request, schema_name=schema_name, exam_type=exam_type,
-                    operation=operation, message='The examination timetable file is unavailable.',
-                    status=503, exception=exc, source_version=version,
+                cached_pdf = cache.get(cache_key)
+                if cached_pdf and (not isinstance(cached_pdf, bytes) or not cached_pdf.startswith(b'%PDF-')):
+                    logger.warning('Discarded invalid cached exam PDF source_id=%s type=%s', source_id, exam_type)
+                    cached_pdf = None
+            except Exception:
+                logger.warning(
+                    'Exam PDF cache lookup failed type=%s version=%s tenant_schema=%s',
+                    exam_type, version, schema_name, exc_info=True,
                 )
-
-        if len(workbook_bytes) > MAX_UPLOAD_BYTES:
-            return JsonResponse({'success': False, 'error': 'The examination timetable file is too large to process.'}, status=422)
-        cache_key = f'exam-pdf:{exam_type}:{version}:{normalize_cohort(cohort)}'
-        try:
-            cached_pdf = cache.get(cache_key)
-        except Exception:
-            logger.warning(
-                'Exam PDF cache lookup failed type=%s version=%s tenant_schema=%s',
-                exam_type, version, schema_name, exc_info=True,
+                cached_pdf = None
+            cache_status = 'hit' if cached_pdf else 'miss'
+            logger.info(
+                'exam_pdf_cache error_id=%s tenant_schema=%s exam_type=%s source_id=%s '
+                'source_version=%s cohort=%s cache_status=%s elapsed_ms=%s',
+                _exam_pdf_request_context(request, exam_type)['error_id'], schema_name,
+                exam_type, source_id, version, _cohort_identity(cohort), cache_status,
+                max(0, int((time.monotonic() - started_at) * 1000)),
             )
-            cached_pdf = None
+            workbook_bytes = None
+            if not cached_pdf:
+                try:
+                    operation = 'private_workbook_read'
+                    _exam_pdf_set_operation(request, operation)
+                    with source.file.open('rb') as stored_file:
+                        workbook_bytes = stored_file.read(MAX_UPLOAD_BYTES + 1)
+                except Exception as exc:
+                    return _exam_pdf_diagnostic_response(
+                        request, schema_name=schema_name, exam_type=exam_type,
+                        operation=operation, message='The examination timetable file is unavailable.',
+                        status=503, exception=exc, source_version=version,
+                    )
+
         if cached_pdf:
             pdf_bytes = cached_pdf
         else:
+            if not isinstance(workbook_bytes, bytes):
+                return JsonResponse({'success': False, 'error': 'The examination timetable file could not be validated.'}, status=422)
+            if len(workbook_bytes) > MAX_UPLOAD_BYTES:
+                return JsonResponse({'success': False, 'error': 'The examination timetable file is too large to process.'}, status=422)
             try:
                 operation = 'workbook_parse_and_pdf_render'
                 _exam_pdf_set_operation(request, operation)
@@ -363,11 +398,24 @@ def api_tenant_exam_timetable_pdf(request, exam_type):
                     'Could not cache generated exam PDF type=%s version=%s tenant_schema=%s',
                     exam_type, version, schema_name, exc_info=True,
                 )
-        return _pdf_download_response(
+        response = _pdf_download_response(
             pdf_bytes,
             _safe_download_name(cohort, exam_type, version),
-            headers={'X-Exam-Source-Version': str(version)},
+            headers={
+                'X-Exam-Source-Version': str(version),
+                'X-Error-ID': _exam_pdf_request_context(request, exam_type)['error_id'],
+            },
         )
+        context = _exam_pdf_request_context(request, exam_type)
+        context.update(
+            operation='pdf_response', tenant_schema=schema_name,
+            source_id=source_id, source_version=version,
+            cohort=_cohort_identity(cohort), cache_status=cache_status,
+            elapsed_ms=max(0, int((time.monotonic() - started_at) * 1000)),
+            http_status=200,
+        )
+        logger.info('exam_pdf_complete %s', context)
+        return response
     except DatabaseError as exc:
         return _exam_pdf_diagnostic_response(
             request, schema_name=schema_name, exam_type=exam_type,

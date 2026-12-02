@@ -3,7 +3,7 @@
 import re
 
 
-EXAM_PDF_PATH = re.compile(r'/api/timetable/exam-pdf/(?P<exam_type>test1|test2|ue)/')
+EXAM_PDF_PATH = re.compile(r'/api/timetable/exam-pdf/(?P<exam_type>test1|test2|ue|supplementary)/')
 
 
 class ExamPDFDiagnosticMiddleware:
