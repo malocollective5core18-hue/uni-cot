@@ -23,7 +23,7 @@ from django.db.migrations.recorder import MigrationRecorder
 from django.http import HttpResponse
 from django_tenants.utils import schema_context
 from django.contrib.auth.hashers import check_password, make_password
-from django.test import RequestFactory, SimpleTestCase, TestCase, TransactionTestCase, override_settings
+from django.test import Client, RequestFactory, SimpleTestCase, TestCase, TransactionTestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.template.loader import render_to_string
 from django.urls import resolve, reverse
@@ -73,6 +73,17 @@ def assert_application_queries(testcase, *, application_queries, schema_switches
         application_sql, application_queries,
         f'Expected {application_queries} application SQL statements; got {captured.captured_queries}',
     )
+
+
+class CatalogueExplodingMiddleware:
+    """Exercise Django's pre-view exception path for catalogue diagnostics."""
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        request.session = {'service_user': {'user_type': 'owner', 'owner_id': 73}}
+        raise RuntimeError('storage failed at https://private.example/file?signature=secret')
 
 
 class SessionConfigurationTests(SimpleTestCase):
@@ -362,6 +373,32 @@ class OwnerCourseCatalogueEndpointFailureTests(SimpleTestCase):
         request.tenant = self.tenant
         request.session = {'service_user': {'user_type': 'owner', 'owner_id': self.tenant.owner_id}}
         return request
+
+    def test_real_client_pre_view_exception_keeps_one_id_and_logs_safe_traceback(self):
+        client_id = 'UNI-TT-CLIENT-10A44D62-5D2D-4C1D-9F6B-3FA18F1743AE'
+        path = '/t/bcit/2/2MHhWJsnR4jrnBNc1uBh/api/timetable/catalogue/?with_state=1'
+        with override_settings(
+            DEBUG=False,
+            ALLOWED_HOSTS=['testserver'],
+            MIDDLEWARE=[
+                'mysite.catalogue_diagnostic_middleware.CatalogueDiagnosticMiddleware',
+                'core.tests.CatalogueExplodingMiddleware',
+            ],
+        ), self.assertLogs('core.catalogue', level='ERROR') as captured:
+            response = Client(raise_request_exception=False).get(
+                path, HTTP_X_CLIENT_REQUEST_ID=client_id,
+            )
+
+        payload = json.loads(response.content)
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(payload['error_code'], 'UNHANDLED_CATALOGUE_SERVER_ERROR')
+        self.assertEqual(payload['client_request_id'], client_id)
+        self.assertEqual(response['X-Error-ID'], payload['error_id'])
+        self.assertIn(payload['error_id'], captured.output[0])
+        self.assertIn('exception_type=RuntimeError', captured.output[0])
+        self.assertIn('resolved_url=api_owner_timetable_catalogue', captured.output[0])
+        self.assertNotIn('private.example', captured.output[0])
+        self.assertNotIn('signature=secret', captured.output[0])
 
     def test_missing_tenant_state_is_a_successful_unconfigured_result(self):
         request = self._request()

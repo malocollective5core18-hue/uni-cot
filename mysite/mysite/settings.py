@@ -239,6 +239,7 @@ CLOUDINARY_STORAGE = {
 # ============================================================
 
 MIDDLEWARE = [
+    'mysite.catalogue_diagnostic_middleware.CatalogueDiagnosticMiddleware',
     'mysite.exam_pdf_middleware.ExamPDFDiagnosticMiddleware',
     'mysite.operational_middleware.OperationalEndpointMiddleware',
     'django.middleware.security.SecurityMiddleware',
@@ -261,6 +262,11 @@ LOGGING = {
         'exam_pdf_console': {'class': 'logging.StreamHandler'},
     },
     'loggers': {
+        'core.catalogue': {
+            'handlers': ['exam_pdf_console'],
+            'level': 'INFO',
+            'propagate': False,
+        },
         'mysite.exams.pdf': {
             'handlers': ['exam_pdf_console'],
             'level': 'INFO',

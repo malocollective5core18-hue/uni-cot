@@ -750,8 +750,15 @@ def _timetable_client_request_id(request):
 
 def _timetable_diagnostic_response(request, operation, error_code, message, status, exception=None, source_version=None):
     created = timezone.now()
-    error_id = f"UNI-TT-{created:%Y%m%d}-{uuid.uuid4().hex.upper()}"
-    client_request_id = _timetable_client_request_id(request)
+    diagnostic_context = getattr(request, '_catalogue_diagnostic_context', None)
+    error_id = (
+        diagnostic_context.get('error_id') if diagnostic_context
+        else f"UNI-TT-{created:%Y%m%d}-{uuid.uuid4().hex.upper()}"
+    )
+    client_request_id = (
+        diagnostic_context.get('client_request_id') if diagnostic_context
+        else _timetable_client_request_id(request)
+    ) or _timetable_client_request_id(request)
     if source_version is None and exception is not None:
         source_version = getattr(exception, 'source_version', None)
     tenant = getattr(request, 'tenant', None)
@@ -800,8 +807,10 @@ def timetable_catalogue_server_error(request):
         from exams.views import exam_pdf_unhandled_server_error
         return exam_pdf_unhandled_server_error(request)
     if '/api/timetable/catalogue/' in (request.path or ''):
+        diagnostic_context = getattr(request, '_catalogue_diagnostic_context', None) or {}
         return _timetable_diagnostic_response(
-            request, 'course_catalogue_pipeline', 'UNHANDLED_CATALOGUE_SERVER_ERROR',
+            request, diagnostic_context.get('stage', 'course_catalogue_pipeline'),
+            'UNHANDLED_CATALOGUE_SERVER_ERROR',
             'The course catalogue request failed before it could be completed. Share this error ID with support.',
             500,
         )
@@ -864,6 +873,7 @@ def _read_owner_course_catalogue(request=None):
         parse_student_timetable,
     )
 
+    _set_catalogue_diagnostic_stage(request, 'public_source_lookup')
     with schema_context(getattr(settings, 'PUBLIC_SCHEMA_NAME', 'public')):
         source = FounderTimetableSource.objects.filter(pk=1).first()
         if not source or not source.file:
@@ -873,6 +883,7 @@ def _read_owner_course_catalogue(request=None):
         cache_key = f"owner_timetable_catalogue:v2:{source_version}:{sha256(source_name.encode()).hexdigest()[:16]}"
         cache_available = True
         try:
+            _set_catalogue_diagnostic_stage(request, 'catalogue_cache_lookup')
             indexed = cache.get(cache_key)
         except Exception as error:
             cache_available = False
@@ -885,11 +896,13 @@ def _read_owner_course_catalogue(request=None):
             indexed = _get_local_timetable_catalogue(cache_key)
         if indexed is None:
             try:
+                _set_catalogue_diagnostic_stage(request, 'workbook_storage_open')
                 file_handle = source.file.open('rb')
             except Exception as error:
                 raise TimetableCatalogueStorageError('The timetable source file could not be opened.') from error
             try:
                 try:
+                    _set_catalogue_diagnostic_stage(request, 'workbook_parse')
                     indexed = parse_student_timetable(file_handle, source.student_sheet_name)
                 except TimetableCatalogueError:
                     raise
@@ -911,6 +924,7 @@ def _read_owner_course_catalogue(request=None):
             _remember_local_timetable_catalogue(cache_key, indexed)
             if cache_available:
                 try:
+                    _set_catalogue_diagnostic_stage(request, 'catalogue_cache_store')
                     cache.set(cache_key, indexed, 60 * 60)
                 except Exception as error:
                     _log_timetable_cache_fallback(request, source_version, 'cache_write', error)
@@ -921,6 +935,12 @@ def _read_owner_course_catalogue(request=None):
             'student_sheet_name': source.student_sheet_name,
             'version': source_version,
         }, indexed
+
+
+def _set_catalogue_diagnostic_stage(request, stage):
+    context = getattr(request, '_catalogue_diagnostic_context', None) if request else None
+    if context is not None:
+        context['stage'] = stage
 
 
 def _normalized_timetable_identity(value):
@@ -953,6 +973,9 @@ def api_owner_timetable_catalogue(request):
 
 def _api_owner_timetable_catalogue(request):
     """Search actual student courses; workbook processing is cached per source version."""
+    diagnostic_context = getattr(request, '_catalogue_diagnostic_context', None)
+    if diagnostic_context is not None:
+        diagnostic_context['stage'] = 'owner_authorization'
     tenant = getattr(request, 'tenant', None)
     from service.views import _has_owner_admin_access
     try:
@@ -978,6 +1001,8 @@ def _api_owner_timetable_catalogue(request):
             request, 'course_catalogue', 'OWNER_PERMISSION_DENIED',
             'Your owner session could not access this tenant course catalogue.', 403,
         )
+    if diagnostic_context is not None:
+        diagnostic_context['stage'] = 'public_source_lookup'
     try:
         source, indexed = _read_owner_course_catalogue(request)
     except ProgrammingError as error:
@@ -1033,6 +1058,8 @@ def _api_owner_timetable_catalogue(request):
     configuration_available = True if include_state else None
     configuration_error = None
     try:
+        if diagnostic_context is not None:
+            diagnostic_context['stage'] = 'tenant_state_lookup'
         state_row = TenantTimetableState.objects.filter(pk=1).first() if include_state else None
     except ProgrammingError as error:
         diagnostic = _timetable_diagnostic_response(
@@ -1074,6 +1101,8 @@ def _api_owner_timetable_catalogue(request):
             'code': first_schedule.get('code', ''),
             'title': first_schedule.get('title', ''),
         }
+    if diagnostic_context is not None:
+        diagnostic_context['stage'] = 'response_serialization'
     response = JsonResponse({
         'success': True,
         'source_version': source['version'],
