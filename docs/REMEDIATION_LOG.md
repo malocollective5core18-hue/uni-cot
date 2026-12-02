@@ -1,5 +1,13 @@
 # Remediation Log
 
+## Make user management zoom compact on phones (2026-12-02)
+
+- Finding: User management zoom stopped shrinking at 68%, leaving the wide table larger than phone screens. In addition, desktop cell font-size rules scaled text before the table's transform, making zoom behavior inconsistent with external tables; mobile rules replaced some spacing with fixed sizes.
+- Change: Lowered the minimum user-table scale to 40%, changed zoom steps to 10 percentage points for quicker touch use, and made text size scale once with the whole table transform. Existing mobile spacing overrides remain compact and now also shrink with the table.
+- Files touched: `templates/system_index.html`, `mysite/core/tests.py`, `docs/REMEDIATION_LOG.md`.
+- Before/after evidence: The focused template group passes 19/19; a Node runtime check exercises default zoom, repeated phone-sized zoom-out taps to 40%, lower-bound clamping, saved preference, badge update, and zoom in. `compileall`, `manage.py check`, `makemigrations --check --dry-run` (no changes), full Django suite (289/289), and `git diff --check` pass. `check --deploy` completes with five existing HTTPS/DEBUG warnings.
+- Remaining risk: Physical phone/tablet rendering was not visually inspected because the installed Chromium snap cannot start in this restricted environment. The phone-range zoom state and controls were verified in the runtime harness.
+
 ## Complete examination timetable diagnostics, uploads, and selected-course labels (2026-12-02)
 
 - Finding: The reported production HTTP 400 access log contains no response body, so it cannot identify which validation branch rejected the upload. The upload interface had no byte-level progress or cancel control; Supplementary was absent from source management/downloads; row-oriented workbook inspection loaded and scanned workbooks more than once; and downloadable PDFs/footer did not consistently name the selected course/cohort.

@@ -1545,6 +1545,28 @@ class CompanyShowcaseTemplateTests(TestCase):
 
 
 class TenantLivePollingTemplateTests(SimpleTestCase):
+    def test_user_management_zoom_scales_table_like_external_tables(self):
+        dashboard = (settings.BASE_DIR / 'templates' / 'system_index.html').read_text()
+        external_tables = (settings.BASE_DIR / 'templates' / 'external_tables.html').read_text()
+        user_table = dashboard[dashboard.index('.user-table {'):dashboard.index('.user-table th {')]
+        external_table_start = external_tables.index('        .data-table {')
+        external_table_end = external_tables.index('        .data-table th {', external_table_start)
+        external_table = external_tables[external_table_start:external_table_end]
+
+        self.assertIn('width: calc(100% / var(--user-table-zoom));', user_table)
+        self.assertIn('transform: scale(var(--user-table-zoom));', user_table)
+        self.assertIn('transform-origin: top left;', user_table)
+        self.assertIn('font-size: var(--user-table-font-base);', user_table)
+        self.assertIn('font-size: 0.95rem;', dashboard)
+        self.assertIn('font-size: 0.92rem;', dashboard)
+        self.assertIn('Math.max(0.4, zoom)', dashboard)
+        self.assertIn('Math.max(0.4, Number(zoom) || 0.88)', dashboard)
+        self.assertIn('width: calc(100% / var(--table-zoom));', external_table)
+        self.assertIn('transform: scale(var(--table-zoom));', external_table)
+        self.assertIn('onclick="changeUserManagementTableZoom(-0.1)"', dashboard)
+        self.assertIn('onclick="changeUserManagementTableZoom(0.1)"', dashboard)
+        self.assertIn("const USER_MANAGEMENT_TABLE_ZOOM_KEY = 'user_management_table_zoom';", dashboard)
+
     def test_selected_timetable_course_is_used_in_footer_and_download_title(self):
         dashboard = (settings.BASE_DIR / 'templates' / 'system_index.html').read_text()
         scripts = (settings.BASE_DIR / 'templates' / 'timetable/_scripts.html').read_text()

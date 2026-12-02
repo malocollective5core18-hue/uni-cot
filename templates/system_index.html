@@ -2520,11 +2520,13 @@ footer img:hover {
 }
 
 .user-table {
-  width: 100%;
+  width: calc(100% / var(--user-table-zoom));
   border-collapse: collapse;
   table-layout: auto;
   min-width: var(--user-table-min-width-base);
-  font-size: calc(var(--user-table-font-base) * var(--user-table-zoom) / var(--user-table-zoom-base));
+  font-size: var(--user-table-font-base);
+  transform: scale(var(--user-table-zoom));
+  transform-origin: top left;
 }
 
 .user-table th {
@@ -3199,13 +3201,13 @@ footer img:hover {
 #usersTab .user-table th {
   padding: calc(var(--user-table-cell-padding-y-base) * var(--user-table-zoom) / var(--user-table-zoom-base))
            calc(13px * var(--user-table-zoom) / var(--user-table-zoom-base));
-  font-size: calc(0.95rem * var(--user-table-zoom) / var(--user-table-zoom-base));
+  font-size: 0.95rem;
 }
 
 #usersTab .user-table td {
   padding: calc(var(--user-table-cell-padding-y-base) * var(--user-table-zoom) / var(--user-table-zoom-base))
            calc(13px * var(--user-table-zoom) / var(--user-table-zoom-base));
-  font-size: calc(0.92rem * var(--user-table-zoom) / var(--user-table-zoom-base));
+  font-size: 0.92rem;
 }
 
 /* Shrink action buttons */
@@ -5788,9 +5790,9 @@ body.timetable-print-active>#timetableDashboardSection{display:flex!important;fl
             </div>
           </div>
           <div class="data-table-zoom-controls user-database-zoom-controls">
-            <button class="zoom-btn" type="button" onclick="changeUserManagementTableZoom(-0.08)">Zoom Out</button>
+            <button class="zoom-btn" type="button" onclick="changeUserManagementTableZoom(-0.1)">Zoom Out</button>
             <span class="zoom-level-badge" id="userManagementTableZoomBadge">88%</span>
-            <button class="zoom-btn" type="button" onclick="changeUserManagementTableZoom(0.08)">Zoom In</button>
+            <button class="zoom-btn" type="button" onclick="changeUserManagementTableZoom(0.1)">Zoom In</button>
           </div>
 
           <div class="user-table-container">
@@ -7513,11 +7515,11 @@ function getUserManagementTableZoom() {
   try { storedZoom = parseFloat(localStorage.getItem(USER_MANAGEMENT_TABLE_ZOOM_KEY)); }
   catch (error) { /* Keep the default zoom when browser storage is unavailable. */ }
   const zoom = Number.isFinite(storedZoom) ? storedZoom : 0.88;
-  return Math.min(1, Math.max(0.68, zoom));
+  return Math.min(1, Math.max(0.4, zoom));
 }
 
 function applyUserManagementTableZoom(zoom) {
-  const clampedZoom = Math.min(1, Math.max(0.68, Number(zoom) || 0.88));
+  const clampedZoom = Math.min(1, Math.max(0.4, Number(zoom) || 0.88));
   const userSection = document.getElementById('userManagementSection') || document.documentElement;
   userSection.style.setProperty('--user-table-zoom', clampedZoom.toFixed(2));
   try { localStorage.setItem(USER_MANAGEMENT_TABLE_ZOOM_KEY, String(clampedZoom)); }
