@@ -453,6 +453,136 @@ class ExamApiTests(SimpleTestCase):
         self.assertIn('BAE_TEST1_v3.pdf', response['Content-Disposition'])
         tenant_state_manager.filter.assert_called_once_with(pk=1)
 
+    def test_pdf_endpoint_returns_test2_and_ue_pdfs(self):
+        workbook = make_exam_workbook([('Examinations', [
+            ['Programme', 'Date', 'Time', 'Course Code', 'Course Name', 'Venue'],
+            ['BAE (65)', '2026-12-01', '09:00 - 11:00', 'AEU 08101', 'Automobile Design', 'Hall A'],
+        ])])
+        for exam_type in ('test2', 'ue'):
+            with self.subTest(exam_type=exam_type):
+                tenant_state_manager = Mock()
+                tenant_state_manager.filter.return_value.values.return_value.first.return_value = {
+                    'state': {'cohort': 'BAE (65)'}
+                }
+                source = SimpleNamespace(
+                    file=SimpleNamespace(open=Mock(return_value=nullcontext(BytesIO(workbook)))),
+                    version=3,
+                )
+                source_manager = Mock()
+                source_manager.filter.return_value.first.return_value = source
+                request = self.factory.get(f'/api/timetable/exam-pdf/{exam_type}/')
+                request.tenant = SimpleNamespace(schema_name='tenant_a')
+                with capture_queries() as queries, patch.object(views, 'schema_context', return_value=nullcontext()), patch.object(
+                    views.TenantTimetableState, 'objects', tenant_state_manager
+                ), patch.object(FounderExamTimetableSource, 'objects', source_manager), patch.object(
+                    views.cache, 'get', return_value=None
+                ), patch.object(views.cache, 'set'):
+                    response = views.api_tenant_exam_timetable_pdf(request, exam_type)
+                self.assertEqual(len(queries), 0)
+                self.assertEqual(response.status_code, 200)
+                self.assertTrue(response.content.startswith(b'%PDF-'))
+                self.assertIn(exam_type.upper(), response['Content-Disposition'])
+
+    def test_private_workbook_read_failure_returns_correlated_json_and_logs_traceback(self):
+        tenant_state_manager = Mock()
+        tenant_state_manager.filter.return_value.values.return_value.first.return_value = {
+            'state': {'cohort': 'BAE (65)'}
+        }
+        source = SimpleNamespace(
+            file=SimpleNamespace(open=Mock(side_effect=OSError('private read failed'))), version=9,
+        )
+        source_manager = Mock()
+        source_manager.filter.return_value.first.return_value = source
+        request = self.factory.get(
+            '/api/timetable/exam-pdf/test1/', HTTP_X_CLIENT_REQUEST_ID='client-pdf-42'
+        )
+        request.tenant = SimpleNamespace(schema_name='tenant_bcit')
+        with capture_queries() as queries, patch.object(views, 'schema_context', return_value=nullcontext()), patch.object(
+            views.TenantTimetableState, 'objects', tenant_state_manager
+        ), patch.object(FounderExamTimetableSource, 'objects', source_manager), self.assertLogs(
+            views.logger, level='ERROR'
+        ) as logs:
+            response = views.api_tenant_exam_timetable_pdf(request, 'test1')
+        self.assertEqual(len(queries), 0)
+        payload = json.loads(response.content)
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(payload['client_request_id'], 'client-pdf-42')
+        self.assertRegex(payload['error_id'], r'^UNI-EXAM-\d{8}-[A-F0-9]{32}$')
+        self.assertEqual(response['X-Error-ID'], payload['error_id'])
+        self.assertIn('tenant_bcit', logs.output[0])
+        self.assertIn('OSError', logs.output[0])
+
+    def test_unexpected_exam_parse_exception_returns_correlated_json_500(self):
+        tenant_state_manager = Mock()
+        tenant_state_manager.filter.return_value.values.return_value.first.return_value = {
+            'state': {'cohort': 'BAE (65)'}
+        }
+        source = SimpleNamespace(
+            file=SimpleNamespace(open=Mock(return_value=nullcontext(BytesIO(b'workbook')))),
+            version=11,
+        )
+        source_manager = Mock()
+        source_manager.filter.return_value.first.return_value = source
+        request = self.factory.get('/api/timetable/exam-pdf/test1/')
+        request.tenant = SimpleNamespace(schema_name='tenant_bcit')
+        with capture_queries() as queries, patch.object(views, 'schema_context', return_value=nullcontext()), patch.object(
+            views.TenantTimetableState, 'objects', tenant_state_manager
+        ), patch.object(FounderExamTimetableSource, 'objects', source_manager), patch.object(
+            views.cache, 'get', return_value=None
+        ), patch.object(views, 'extract_exam_timetable', side_effect=RuntimeError('unexpected parser failure')), self.assertLogs(
+            views.logger, level='ERROR'
+        ) as logs:
+            response = views.api_tenant_exam_timetable_pdf(request, 'test1')
+        self.assertEqual(len(queries), 0)
+        payload = json.loads(response.content)
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(payload['operation'], 'workbook_parse_and_pdf_render')
+        self.assertEqual(response['X-Error-ID'], payload['error_id'])
+        self.assertNotIn('unexpected parser failure', response.content.decode())
+        self.assertIn('RuntimeError', logs.output[0])
+
+    def test_exam_pdf_cache_failures_do_not_block_pdf_generation(self):
+        workbook = make_exam_workbook([('Examinations', [
+            ['Programme', 'Date', 'Time', 'Course Code', 'Course Name', 'Venue'],
+            ['BAE (65)', '2026-12-01', '09:00 - 11:00', 'AEU 08101', 'Automobile Design', 'Hall A'],
+        ])])
+        tenant_state_manager = Mock()
+        tenant_state_manager.filter.return_value.values.return_value.first.return_value = {
+            'state': {'cohort': 'BAE (65)'}
+        }
+        source_manager = Mock()
+        source_manager.filter.return_value.first.return_value = SimpleNamespace(
+            file=SimpleNamespace(open=Mock(return_value=nullcontext(BytesIO(workbook)))), version=6,
+        )
+        request = self.factory.get('/api/timetable/exam-pdf/test1/')
+        request.tenant = SimpleNamespace(schema_name='tenant_a')
+        with capture_queries() as queries, patch.object(views, 'schema_context', return_value=nullcontext()), patch.object(
+            views.TenantTimetableState, 'objects', tenant_state_manager
+        ), patch.object(FounderExamTimetableSource, 'objects', source_manager), patch.object(
+            views.cache, 'get', side_effect=RuntimeError('cache get failed')
+        ), patch.object(views.cache, 'set', side_effect=RuntimeError('cache set failed')):
+            response = views.api_tenant_exam_timetable_pdf(request, 'test1')
+        self.assertEqual(len(queries), 0)
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.content.startswith(b'%PDF-'))
+
+    def test_missing_exam_source_returns_controlled_404(self):
+        tenant_state_manager = Mock()
+        tenant_state_manager.filter.return_value.values.return_value.first.return_value = {
+            'state': {'cohort': 'BAE (65)'}
+        }
+        source_manager = Mock()
+        source_manager.filter.return_value.first.return_value = None
+        request = self.factory.get('/api/timetable/exam-pdf/test1/')
+        request.tenant = SimpleNamespace(schema_name='tenant_a')
+        with capture_queries() as queries, patch.object(views, 'schema_context', return_value=nullcontext()), patch.object(
+            views.TenantTimetableState, 'objects', tenant_state_manager
+        ), patch.object(FounderExamTimetableSource, 'objects', source_manager):
+            response = views.api_tenant_exam_timetable_pdf(request, 'test1')
+        self.assertEqual(len(queries), 0)
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(json.loads(response.content)['success'], False)
+
     def test_grid_pdf_endpoint_returns_the_tenants_cohort_grid(self):
         workbook = make_grid_workbook()
         tenant_state_manager = Mock()

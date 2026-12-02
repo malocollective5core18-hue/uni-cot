@@ -1518,9 +1518,9 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
             self.fail(f'Could not extract {name}()')
 
         functions = '\n'.join(extract_function(name) for name in (
-            'openTimetableShortcut', 'openScheduleManagement',
+            'openTimetableShortcut', 'openScheduleManagement', 'restoreTimetableReaderFromHistory',
         ))
-        self.assertNotIn('CAN_MANAGE', functions)
+        self.assertNotIn('hasOwnerAdminSession', extract_function('openTimetableShortcut'))
         self.assertIn('hasManagementAccess: () => CAN_MANAGE', module_source)
         harness = r'''
 const assert = require('node:assert/strict');
@@ -1536,16 +1536,16 @@ let noticeShown = false;
 const calls = [];
 const window = { UniCotTimetable: {
   hasManagementAccess: () => canManage,
-  setManagementAccess: async (value) => { calls.push(['set', value]); managerGranted = value && canManage; return managerGranted; },
+  setManagementAccess: async (value) => { calls.push(['set', value]); managerGranted = value && (canManage || ownerSession); return managerGranted; },
   getManagementAccessError: () => 'Platform administrator authentication is required.'
 } };
 const document = { getElementById: (id) => id === 'timetablePermissionNotice'
   ? { set hidden(value) { noticeShown = !value; } }
   : id === 'timetablePermissionMessage' ? { set textContent(value) {} }
   : { classList: { remove() {} } } };
-async function hasOwnerAdminSession() { return ownerSession; }
 async function ensureOwnerAdminSectionAccess() { gateChecks++; return ownerGate; }
 function activateIntegratedTimetable(edit) { if (edit) managementOpened = true; else readerOpened = true; }
+let timetableHistoryNavigation = false;
 '''
         scenarios = r'''
 (async () => {
@@ -1553,16 +1553,16 @@ function activateIntegratedTimetable(edit) { if (edit) managementOpened = true; 
   await openTimetableShortcut();
   assert.equal(readerOpened, true); assert.equal(managerGranted, false); assert.equal(gateChecks, 0);
 
-  // An unauthenticated tenant owner stays a reader from the shortcut.
-  readerOpened = false; IS_OWNER_TENANT_CONTEXT = true; ownerSession = false;
+  // An authenticated tenant owner also stays a reader from the shortcut.
+  readerOpened = false; IS_OWNER_TENANT_CONTEXT = true; ownerSession = true;
   await openTimetableShortcut();
   assert.equal(readerOpened, true); assert.equal(managerGranted, false);
 
-  // The admin card gates access; an authenticated owner proceeds to the backend check.
-  ownerSession = true; readerOpened = false; ownerGate = true;
+  // The dedicated admin card gates access and enables management after authorization.
+  readerOpened = false; ownerGate = true;
   await openScheduleManagement();
   assert.equal(gateChecks, 1); assert.equal(managementOpened, true);
-  assert.equal(managerGranted, false); assert.equal(noticeShown, true);
+  assert.equal(managerGranted, true); assert.equal(noticeShown, false);
 
   // A server-authorized platform admin bypasses the tenant-owner login gate.
   IS_OWNER_TENANT_CONTEXT = true; canManage = true; ownerSession = false; gateChecks = 0;
@@ -1573,6 +1573,12 @@ function activateIntegratedTimetable(edit) { if (edit) managementOpened = true; 
   ownerGate = false; canManage = false; managementOpened = false;
   await openScheduleManagement();
   assert.equal(managementOpened, false);
+
+  // Browser history always restores the reader and explicitly revokes editing.
+  managerGranted = true; canManage = true; readerOpened = false;
+  await restoreTimetableReaderFromHistory();
+  assert.equal(readerOpened, true); assert.equal(managerGranted, false);
+  assert.equal(timetableHistoryNavigation, true);
   console.log('timetable navigation scenarios passed');
 })().catch((error) => { console.error(error); process.exitCode = 1; });
 '''
@@ -1582,6 +1588,122 @@ function activateIntegratedTimetable(edit) { if (edit) managementOpened = true; 
         )
         self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
         self.assertIn('scenarios passed', result.stdout)
+
+    def test_user_management_zoom_persists_and_updates_actual_css_variable(self):
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('Node.js is required to execute the dashboard zoom functions.')
+        source = (settings.BASE_DIR / 'templates' / 'system_index.html').read_text()
+
+        def extract_function(name):
+            start = source.index(f'function {name}(')
+            opening = source.index('{', start)
+            depth = 0
+            for index in range(opening, len(source)):
+                if source[index] == '{': depth += 1
+                elif source[index] == '}':
+                    depth -= 1
+                    if depth == 0: return source[start:index + 1]
+            self.fail(f'Could not extract {name}()')
+
+        functions = '\n'.join(extract_function(name) for name in (
+            'getUserManagementTableZoom', 'applyUserManagementTableZoom',
+            'changeUserManagementTableZoom', 'initializeUserManagementTableZoom',
+        ))
+        harness = r'''
+const assert = require('node:assert/strict');
+const USER_MANAGEMENT_TABLE_ZOOM_KEY = 'user_management_table_zoom';
+const values = new Map([['user_management_table_zoom', '0.76']]);
+const styles = new Map();
+const badge = { textContent: '' };
+const localStorage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
+const document = { getElementById: id => id === 'userManagementSection' ? { style: { setProperty: (key, value) => styles.set(key, value) } } : id === 'userManagementTableZoomBadge' ? badge : null,
+  documentElement: { style: { setProperty: (key, value) => styles.set(key, value) } } };
+initializeUserManagementTableZoom();
+assert.equal(styles.get('--user-table-zoom'), '0.76'); assert.equal(badge.textContent, '76%');
+assert.equal(styles.get('--user-table-zoom-ratio'), '0.8636');
+changeUserManagementTableZoom(0.08);
+assert.equal(styles.get('--user-table-zoom'), '0.84'); assert.equal(badge.textContent, '84%');
+assert.equal(styles.get('--user-table-zoom-ratio'), '0.9545');
+assert.equal(values.get('user_management_table_zoom'), '0.84');
+initializeUserManagementTableZoom(); assert.equal(styles.get('--user-table-zoom'), '0.84');
+changeUserManagementTableZoom(-0.08); assert.equal(styles.get('--user-table-zoom'), '0.76');
+changeUserManagementTableZoom(-5); assert.equal(styles.get('--user-table-zoom'), '0.68');
+changeUserManagementTableZoom(5); assert.equal(styles.get('--user-table-zoom'), '1.00');
+console.log('zoom persistence and synchronization passed');
+'''
+        result = subprocess.run(
+            [node, '-e', harness + '\n' + functions],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
+        self.assertIn('zoom persistence and synchronization passed', result.stdout)
+        self.assertIn('--user-table-zoom-ratio', source)
+        self.assertIn('font-size: calc(var(--user-table-font-base) * var(--user-table-zoom-ratio));', source)
+        mobile_override = re.compile(
+            r'@media\s*\(max-width:\s*768px\)\s*\{[^}]*#usersTab\s+\.user-table\s+(?:th|td)[^}]*'
+            r'(?:font-size:\s*0\.82rem|padding:\s*9px\s+7px)', re.S,
+        )
+        self.assertIsNone(mobile_override.search(source))
+
+    def test_owner_logout_revokes_client_management_and_posts_server_logout(self):
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('Node.js is required to execute the dashboard logout function.')
+        source = (settings.BASE_DIR / 'templates' / 'system_index.html').read_text()
+        start = source.index('async function logoutAdmin(')
+        opening = source.index('{', start)
+        depth = 0
+        for index in range(opening, len(source)):
+            if source[index] == '{': depth += 1
+            elif source[index] == '}':
+                depth -= 1
+                if depth == 0:
+                    logout_function = source[start:index + 1]
+                    break
+        else:
+            self.fail('Could not extract logoutAdmin()')
+        auth_function = source[
+            source.index('function ownerAdminIsAuthenticated('):
+            source.index('\n}', source.index('function ownerAdminIsAuthenticated(')) + 2
+        ]
+        harness = r'''
+const assert = require('node:assert/strict');
+let OWNER_ADMIN_AUTHENTICATED_ON_LOAD = true;
+let ownerAdminSessionState = { authenticated: true, owner: { id: 1 }, tenant: { id: 2 } };
+let managementReset = false, logoutPosted = false, navigation = '';
+const OWNER_ADMIN_API_BASE_URL = '/tenant/api';
+const window = { UniCotTimetable: { setManagementAccess: async enabled => { managementReset = enabled === false; } } };
+const document = {
+  body: { classList: { contains: () => false } },
+  getElementById: id => id === 'dashboardMenu' ? { style: {} } : { classList: { remove() {} } },
+  querySelectorAll: () => [{ style: {} }]
+};
+function getCSRFToken() { return 'csrf'; }
+async function fetch(url, options) { logoutPosted = url === '/tenant/api/owner-admin-logout/' && options.method === 'POST'; return { ok: true }; }
+function tenantPathPrefix() { return ''; }
+function navigateWithLoader(url) { navigation = url; }
+function showTemporaryMessage() {}
+'''
+        scenario = r'''
+(async () => {
+  assert.equal(ownerAdminIsAuthenticated(), true);
+  await logoutAdmin();
+  assert.equal(managementReset, true);
+  assert.equal(logoutPosted, true);
+  assert.equal(OWNER_ADMIN_AUTHENTICATED_ON_LOAD, false);
+  assert.equal(ownerAdminSessionState.authenticated, false);
+  assert.equal(ownerAdminIsAuthenticated(), false);
+  assert.equal(navigation, '/system/');
+  console.log('owner logout revocation passed');
+})().catch(error => { console.error(error); process.exitCode = 1; });
+'''
+        result = subprocess.run(
+            [node, '-e', harness + '\n' + auth_function + '\n' + logout_function + '\n' + scenario],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
+        self.assertIn('owner logout revocation passed', result.stdout)
 
     def test_standalone_timetable_page_remains_available_and_protected(self):
         request = RequestFactory().get('/timetable/')
