@@ -1619,10 +1619,17 @@ window.UniCotTimetable = (() => {
         const examType = button.dataset.examDownload;
         const source = state.examSources[examType];
         if (!source || !source.has_file) return;
-        const label = ({ test1: 'Test 1', test2: 'Test 2', ue: 'UE' })[examType] || 'Examination';
+        const label = ({ test1: 'Test 1', test2: 'Test 2', ue: 'UE', supplementary: 'Supplementary' })[examType] || 'Examination';
         const clientRequestId = createExamClientRequestId();
+        const downloadStatus = document.getElementById('examDownloadStatus');
         button.disabled = true;
-        button.firstChild.textContent = 'Preparing… ';
+        button.setAttribute('aria-busy', 'true');
+        button.firstChild.textContent = 'Preparing PDF… ';
+        if (downloadStatus) {
+          downloadStatus.hidden = false;
+          downloadStatus.dataset.state = 'loading';
+          downloadStatus.textContent = `Preparing the ${label} PDF for ${state.cohort}. This may take a few seconds.`;
+        }
         try {
           const response = await fetch(`${EXAM_PDF_BASE}${encodeURIComponent(examType)}/`, {
             method: 'GET', credentials: 'same-origin', cache: 'no-store',
@@ -1635,9 +1642,16 @@ window.UniCotTimetable = (() => {
             const errorMessage = typeof errorPayload.error === 'string'
               ? errorPayload.error
               : `The ${label} timetable could not be downloaded (${response.status}).`;
-            throw new Error(`${errorMessage}${requestId ? ` Support reference: ${requestId}.` : ` Support reference: ${clientRequestId}.`}`);
+            const error = new Error(errorMessage);
+            error.errorId = errorPayload.error_id || response.headers.get('X-Error-ID') || requestId || clientRequestId;
+            error.errorCode = errorPayload.error_code;
+            throw error;
           }
-          if (!contentType.includes('application/pdf')) throw new Error('The server did not return a PDF file.');
+          if (!contentType.includes('application/pdf')) {
+            const error = new Error('The server did not return a PDF file.');
+            error.errorId = response.headers.get('X-Error-ID') || clientRequestId;
+            throw error;
+          }
           const blob = await response.blob();
           const signature = new Uint8Array(await blob.slice(0, 5).arrayBuffer());
           if (String.fromCharCode(...signature) !== '%PDF-') throw new Error('The downloaded file is not a valid PDF.');
@@ -1656,11 +1670,22 @@ window.UniCotTimetable = (() => {
             showToast('PDF downloaded. This browser cannot save the notification state.', 'warning');
           }
           renderExamDownloadButtons();
-          showToast(`${label} examination timetable downloaded.`);
+          showToast(`${label} examination timetable download started.`);
+          if (downloadStatus) {
+            downloadStatus.dataset.state = 'success';
+            downloadStatus.textContent = `${label} timetable for ${state.cohort} is downloading.`;
+          }
         } catch (error) {
-          showToast(error.message || 'The examination timetable could not be downloaded.', 'error');
+          const errorId = error.errorId || clientRequestId;
+          const errorMessage = `${error.message || 'The examination timetable could not be downloaded.'}${error.errorCode ? ` (${error.errorCode})` : ''} Support reference: ${errorId}.`;
+          showToast(errorMessage, 'error');
+          if (downloadStatus) {
+            downloadStatus.dataset.state = 'error';
+            downloadStatus.textContent = errorMessage;
+          }
         } finally {
           button.disabled = false;
+          button.removeAttribute('aria-busy');
           button.firstChild.textContent = label + ' ';
         }
       }
