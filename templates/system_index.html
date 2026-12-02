@@ -5292,12 +5292,12 @@ body.timetable-print-active>#timetableDashboardSection{display:flex!important;fl
   <div class="admin-modal-content">
     <div class="admin-modal-step active" id="step1">
       <div class="admin-modal-title">Tenant Admin Login</div>
-      <div class="admin-modal-subtitle">Enter your tenant slug and use the email and password of the account that created this tenant.</div>
+      <div class="admin-modal-subtitle">Your tenant is matched to the owner account automatically. Use the email and password of the account that created this tenant.</div>
 
       <div class="admin-form-group">
-        <label class="admin-form-label">Tenant Slug</label>
-        <input type="text" class="admin-form-input" id="adminTenantSlug" placeholder="your-tenant-slug">
-        <div class="admin-error-message" id="tenantSlugError">Please enter your tenant slug.</div>
+        <label class="admin-form-label" for="adminTenantSlug">Tenant</label>
+        <input type="text" class="admin-form-input" id="adminTenantSlug" placeholder="Matched to your owner account" readonly aria-readonly="true">
+        <div class="admin-error-message" id="tenantSlugError"></div>
       </div>
 
       <div class="admin-form-group">
@@ -6157,8 +6157,8 @@ document.querySelector('.brand .zero').addEventListener('click', function(event)
 
 
 
-function getAdminTargetUrl(target) {
-  const prefix = tenantPathPrefix() || '';
+function getAdminTargetUrl(target, tenantPrefix = tenantPathPrefix()) {
+  const prefix = tenantPrefix || '';
   if (target === 'properties') {
     return `${prefix}/properties/?admin=direct&source=index`;
   }
@@ -6398,9 +6398,10 @@ function openAdminModal(forceGate = false) {
 
   if (IS_OWNER_TENANT_CONTEXT) {
     const tenantSlugInput = document.getElementById('adminTenantSlug');
-    if (tenantSlugInput && !tenantSlugInput.value.trim()) {
-      tenantSlugInput.value = CURRENT_TENANT_SLUG;
-    }
+    if (tenantSlugInput) tenantSlugInput.value = CURRENT_TENANT_SLUG;
+  } else {
+    const tenantSlugInput = document.getElementById('adminTenantSlug');
+    if (tenantSlugInput) tenantSlugInput.value = 'Resolved from your owner account';
   }
   document.getElementById('adminModal').classList.add('active');
   resetAdminForm();
@@ -6480,20 +6481,12 @@ async function ensureOwnerAdminSectionAccess(sectionLabel = 'this section') {
 async function submitAdminLogin() {
   const emailInput = document.getElementById('adminEmail').value.trim();
   const passwordInput = document.getElementById('adminPassword').value;
-  const tenantSlugInput = document.getElementById('adminTenantSlug').value.trim();
   const tenantSlugError = document.getElementById('tenantSlugError');
   const emailError = document.getElementById('emailError');
   const passwordError = document.getElementById('passwordError');
   const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
   clearErrors();
-
-  if (!tenantSlugInput) {
-    tenantSlugError.textContent = 'Please enter your tenant slug.';
-    tenantSlugError.classList.add('show');
-    document.getElementById('adminTenantSlug').classList.add('error');
-    return;
-  }
 
   if (!emailRegex.test(emailInput)) {
     emailError.textContent = 'Please enter a valid owner email.';
@@ -6530,7 +6523,7 @@ async function submitAdminLogin() {
       body: JSON.stringify({
         email: emailInput,
         password: passwordInput,
-        tenant_slug: tenantSlugInput
+        tenant_slug: IS_OWNER_TENANT_CONTEXT ? CURRENT_TENANT_SLUG : ''
       })
     });
 
@@ -6548,16 +6541,19 @@ async function submitAdminLogin() {
         owner: { email: adminEmail },
         tenant: null
       };
+      const tenantPath = result?.session?.tenant?.path_base || '';
+      const tenantPrefix = /^\/t\/[a-z0-9-]+\/\d+\/[A-Za-z0-9]{20}$/i.test(tenantPath) ? tenantPath : tenantPathPrefix();
       closeAdminModal();
       if (pendingAdminTarget) {
-        const targetUrl = getAdminTargetUrl(pendingAdminTarget);
+        const targetUrl = getAdminTargetUrl(pendingAdminTarget, tenantPrefix);
         pendingAdminTarget = null;
         showTemporaryMessage('Admin access granted. Redirecting now...', 'success');
         navigateWithLoader(targetUrl, 'Opening admin page...', 'Redirecting to admin page');
         return;
       }
-      loginAdmin(ownerAdminSessionState);
-      showTemporaryMessage('Admin access granted for this tenant.', 'success');
+      const targetUrl = getAdminTargetUrl('system', tenantPrefix);
+      showTemporaryMessage('Admin access granted. Opening your tenant dashboard...', 'success');
+      navigateWithLoader(targetUrl, 'Opening your dashboard...', 'Redirecting to your tenant');
     } else {
       const message = result.error || 'Login failed. Check your credentials.';
       

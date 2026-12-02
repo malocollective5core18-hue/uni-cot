@@ -1659,24 +1659,32 @@ def api_owner_admin_login(request, *args, **kwargs):
         return _json_error('Invalid email or password. Please try again.', status=401)
 
     from customers.models import CRTenant
-    tenant = _get_tenant_from_request(request)
-    if tenant:
-        tenant_owner_id = getattr(tenant, 'owner_id', None)
-        if tenant_owner_id is None and getattr(tenant, 'owner', None) is not None:
-            tenant_owner_id = getattr(tenant.owner, 'id', None)
-        if tenant_owner_id == owner.id:
-            pass
-        else:
-            tenant = None
-    if not tenant and tenant_id:
-        tenant = CRTenant.objects.filter(id=tenant_id, is_active=True).first()
-    elif not tenant and tenant_slug:
-        tenant = CRTenant.objects.filter(subdomain__iexact=tenant_slug, is_active=True).first()
+    request_tenant = _get_tenant_from_request(request)
+    if request_tenant:
+        tenant_owner_id = getattr(request_tenant, 'owner_id', None)
+        if tenant_owner_id is None and getattr(request_tenant, 'owner', None) is not None:
+            tenant_owner_id = getattr(request_tenant.owner, 'id', None)
+        if tenant_owner_id != owner.id:
+            return _json_error(
+                'This is not your tenant. Please log in to your own tenant.', status=403,
+            )
+        tenant = request_tenant
     else:
-        tenant = tenant
+        # Tenant identity comes from the authenticated owner relationship.
+        # A submitted slug/ID is only validated below; it never chooses a tenant.
+        tenant = CRTenant.objects.filter(owner_id=owner.id, is_active=True).first()
 
     if not tenant:
-        return _json_error('Invalid tenant. Please check your tenant slug and try again.', status=400)
+        return _json_error('No active tenant is linked to this owner account.', status=400)
+
+    if tenant_id not in (None, '') and str(tenant_id) != str(tenant.id):
+        return _json_error(
+            'This is not your tenant. Please log in to your own tenant.', status=403,
+        )
+    if tenant_slug and tenant_slug.casefold() != str(tenant.subdomain or '').casefold():
+        return _json_error(
+            'This is not your tenant. Please log in to your own tenant.', status=403,
+        )
 
     # Step 4: Verify owner owns this specific tenant
     tenant_owner_id = getattr(tenant, 'owner_id', None)

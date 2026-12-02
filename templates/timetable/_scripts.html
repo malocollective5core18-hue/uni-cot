@@ -690,6 +690,10 @@ window.UniCotTimetable = (() => {
         document.getElementById('detailVenue').textContent = clicked.needsVenue ? 'Not added yet' : clicked.venue;
         const editBtn = document.getElementById('btnEditTemp');
         if (editBtn) editBtn.style.display = clicked.temp ? 'block' : 'none';
+        const revertPermanentBtn = document.getElementById('btnRevertPermanentSwitch');
+        if (revertPermanentBtn) {
+          revertPermanentBtn.style.display = CAN_MANAGE && clicked.swapType === 'permanent' ? 'block' : 'none';
+        }
         document.getElementById('detailStatus').textContent =
           clicked.status === 'KIPO' ? 'KIPINDI KIPO' : clicked.status === 'HAKIPO' ? 'HAKIPO' : 'Scheduled';
 
@@ -733,6 +737,29 @@ window.UniCotTimetable = (() => {
           showToast(`${sch.code} status cleared. You can mark KIPO or HAKIPO again anytime.`);
           setCoach(1, 'Status cleared. Open the card again to set KIPO or HAKIPO.', true);
         }
+      }
+
+      function revertPermanentSwitch() {
+        if (!CAN_MANAGE || !state.activeScheduleId) return;
+        const selected = state.schedules.find(item => item.id === state.activeScheduleId);
+        if (!selected || selected.swapType !== 'permanent') return;
+        const pair = selected.swapPairId
+          ? state.schedules.filter(item => item.swapPairId === selected.swapPairId)
+          : [selected];
+        pushHistory();
+        pair.forEach(item => {
+          if (item.originalDay) item.day = item.originalDay;
+          if (Number.isFinite(Number(item.originalStartSlot))) item.startSlot = Number(item.originalStartSlot);
+          delete item.swapType;
+          delete item.swapUntil;
+          delete item.swapPairId;
+          delete item.originalDay;
+          delete item.originalStartSlot;
+        });
+        persistData();
+        render();
+        closeModals();
+        showToast('Permanent schedule restored to its original time.', 'success');
       }
 
       function enterSwitchMode() {
@@ -1840,22 +1867,113 @@ window.UniCotTimetable = (() => {
         const undoBtn = document.getElementById('undoBtn');
         if (undoBtn) undoBtn.addEventListener('click', undoLastAction);
         const resetBtn = document.getElementById('resetBtn');
-        if (resetBtn) resetBtn.addEventListener('click', () => {
+        if (resetBtn) resetBtn.addEventListener('click', async () => {
           if (!CAN_MANAGE) return;
-          pushHistory();
-          if (DEMO_MODE) window.UniCotDemoStorage.remove(DEMO_STORAGE_KEY);
-          state.schedules = JSON.parse(JSON.stringify(INITIAL_SCHEDULES));
-          state.institutionTitle = 'NATIONAL INSTITUTE OF TRANSPORT FIRST SEMESTER TIMETABLE FOR ACADEMIC YEAR 2026_2027';
-          state.sourceLabel = 'Sample Data';
-          state.cohort = 'BAE (54)';
-          state.cohortFilter = '';
-          document.getElementById('cohortSearch').value = '';
-          state.switchSourceId = null;
-          state.switchTargetId = null;
-          populateCohortDropdown();
-          render();
-          persistData();
-          showToast('Reset to default timetable.');
+          if (!window.confirm('Reset timetable changes and restore the uploaded timetable? Permanent schedule switches will be kept.')) return;
+          const previous = {
+            schedules: state.schedules,
+            institutionTitle: state.institutionTitle,
+            sourceLabel: state.sourceLabel,
+            venues: state.venues,
+            cohort: state.cohort,
+            cohortFilter: state.cohortFilter,
+            lastSundayReview: state.lastSundayReview,
+            sourceVersion,
+            stateRevision,
+          };
+          const permanent = state.schedules.filter(item => !item.temp && item.swapType === 'permanent');
+          const overlayPermanentSwaps = defaults => {
+            const used = new Set();
+            permanent.forEach(switched => {
+              const originalDay = switched.originalDay || switched.day;
+              const originalStart = Number(switched.originalStartSlot ?? switched.startSlot);
+              const matches = defaults.filter(item => !used.has(item) && item.cohort === switched.cohort && item.code === switched.code && item.title === switched.title && item.day === originalDay && Number(item.startSlot) === originalStart);
+              if (matches.length !== 1) throw new Error(`Could not safely preserve permanent switch for ${switched.code}. No timetable changes were reset.`);
+              const baseline = matches[0];
+              used.add(baseline);
+              baseline.originalDay = baseline.day;
+              baseline.originalStartSlot = baseline.startSlot;
+              baseline.day = switched.day;
+              baseline.startSlot = switched.startSlot;
+              baseline.swapType = 'permanent';
+              baseline.swapPairId = switched.swapPairId || `reset-preserved-${switched.id}`;
+            });
+            return defaults;
+          };
+          const button = resetBtn;
+          const originalLabel = button.textContent;
+          button.disabled = true;
+          button.setAttribute('aria-busy', 'true');
+          button.textContent = 'Resetting…';
+          try {
+            let schedules, title, label, venues;
+            if (DEMO_MODE) {
+              schedules = JSON.parse(JSON.stringify(INITIAL_SCHEDULES));
+              title = 'NATIONAL INSTITUTE OF TRANSPORT FIRST SEMESTER TIMETABLE FOR ACADEMIC YEAR 2026_2027';
+              label = 'Sample Data';
+              venues = JSON.parse(JSON.stringify(DEFAULT_VENUES));
+            } else {
+              clearTimeout(saveTimer);
+              await tenantSaveQueue;
+              const response = await fetch(`${API_URL}?owner_check=1`, { credentials: 'same-origin', cache: 'no-store' });
+              const payload = await response.json();
+              if (!response.ok || !payload.success || !payload.owner_access || !payload.source?.url) {
+                throw new Error(payload.error || 'The uploaded timetable source is unavailable for reset.');
+              }
+              const sourceResponse = await fetch(payload.source.url, { credentials: 'same-origin', cache: 'no-store' });
+              if (!sourceResponse.ok) throw await timetableResponseError(sourceResponse, 'The uploaded timetable could not be downloaded for reset.');
+              const workbook = XLSX.read(new Uint8Array(await sourceResponse.arrayBuffer()), { type: 'array' });
+              const parsed = parseNitExcelWorkbook(workbook, payload.source.student_sheet_name || '');
+              const cohorts = new Set(state.schedules.map(item => item.cohort));
+              schedules = parsed.schedules.filter(item => cohorts.has(item.cohort));
+              if (!schedules.length) throw new Error('The uploaded timetable no longer contains the currently configured cohort. Nothing was reset.');
+              title = parsed.institutionTitle;
+              label = payload.source.filename || 'Founder timetable';
+              venues = parsed.venues || [];
+              sourceVersion = Number(payload.source_version || 0);
+              stateRevision = Number(payload.revision || 0);
+            }
+            const restoredSchedules = overlayPermanentSwaps(schedules);
+            pushHistory();
+            state.schedules = restoredSchedules;
+            state.institutionTitle = title;
+            state.sourceLabel = label;
+            state.venues = Array.from(new Set([...venues, ...DEFAULT_VENUES]));
+            state.lastSundayReview = null;
+            state.cohortFilter = '';
+            if (DEMO_MODE) {
+              state.cohort = state.schedules.some(item => item.cohort === previous.cohort) ? previous.cohort : (state.schedules[0]?.cohort || '');
+              window.UniCotDemoStorage.remove(DEMO_STORAGE_KEY);
+            } else {
+              state.cohort = state.schedules.some(item => item.cohort === previous.cohort) ? previous.cohort : (state.schedules[0]?.cohort || '');
+              state.sourceVersion = sourceVersion;
+            }
+            state.switchSourceId = null;
+            state.switchTargetId = null;
+            const search = document.getElementById('cohortSearch');
+            if (search) search.value = '';
+            populateCohortDropdown();
+            render();
+            if (DEMO_MODE) persistData();
+            else await saveTenantStateNow();
+            showToast('Timetable reset to the uploaded default. Permanent switches were kept.', 'success');
+          } catch (error) {
+            state.schedules = previous.schedules;
+            state.institutionTitle = previous.institutionTitle;
+            state.sourceLabel = previous.sourceLabel;
+            state.venues = previous.venues;
+            state.cohort = previous.cohort;
+            state.cohortFilter = previous.cohortFilter;
+            state.lastSundayReview = previous.lastSundayReview;
+            sourceVersion = previous.sourceVersion;
+            stateRevision = previous.stateRevision;
+            render();
+            showToast(error.message || 'Could not reset the timetable.', 'error');
+          } finally {
+            button.disabled = false;
+            button.removeAttribute('aria-busy');
+            button.textContent = originalLabel;
+          }
         });
         const printTimetableBtn = document.getElementById('printTimetableBtn');
         if (printTimetableBtn) printTimetableBtn.addEventListener('click', () => {
@@ -1875,6 +1993,8 @@ window.UniCotTimetable = (() => {
         const clearStatusBtn = document.getElementById('btnClearStatus');
         if (clearStatusBtn) clearStatusBtn.addEventListener('click', clearScheduleStatus);
         document.getElementById('btnStartSwitch').addEventListener('click', enterSwitchMode);
+        const revertPermanentBtn = document.getElementById('btnRevertPermanentSwitch');
+        if (revertPermanentBtn) revertPermanentBtn.addEventListener('click', revertPermanentSwitch);
         document.getElementById('btnQuickVenue').addEventListener('click', () => {
           const id = state.activeScheduleId;
           closeModals();

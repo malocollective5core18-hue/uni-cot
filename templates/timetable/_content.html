@@ -34,7 +34,7 @@
 
       <button class="btn btn-ghost" id="layoutToggleBtn" class="hide-on-mobile" title="Flip Grid Orientation">&#8645; Flip</button>
       <button class="btn btn-ghost" id="undoBtn" title="Undo">&#8630; Undo</button>
-      <button class="btn btn-ghost" id="resetBtn" class="hide-on-mobile" title="Reset">Reset</button>
+      <button type="button" class="btn btn-ghost" id="resetBtn" title="Reset non-permanent changes">Reset</button>
       <button class="btn btn-venue" id="openVenuePanelBtn">
         <span>venue</span>
         <span style="font-size: 0.95rem; line-height: 1;">+</span>
@@ -154,6 +154,9 @@
             <p style="font-size:0.72rem;color:var(--text-muted);margin-bottom:8px;">Step 2 — Change schedule or room</p>
             <button class="btn btn-ghost" id="btnStartSwitch" style="border-color: rgba(91,140,255,0.5); color: var(--accent-blue); font-weight: 700; width:100%;">
               &#8644; SWITCH with another lesson
+            </button>
+            <button class="btn btn-ghost" id="btnRevertPermanentSwitch" style="width:100%;margin-top:7px;display:none;">
+              &#8634; Restore original schedule
             </button>
             <button class="btn btn-ghost" id="btnQuickVenue" style="width:100%;margin-top:7px;">
               &#128205; Change Venue

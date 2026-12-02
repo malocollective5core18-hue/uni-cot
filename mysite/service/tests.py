@@ -677,6 +677,13 @@ class ReplyCommentTests(CacheIsolationMixin, TestCase):
     SESSION_ENGINE="django.contrib.sessions.backends.db",
 )
 class OwnerAdminLoginTests(CacheIsolationMixin, TestCase):
+    class SessionStub(dict):
+        def cycle_key(self):
+            return None
+
+        def set_expiry(self, seconds):
+            self.expiry = seconds
+
     @patch("service.views._rate_limit", return_value=True)
     def test_owner_admin_rate_limit_returns_retry_after(self, rate_limit):
         response = self.client.post(
@@ -740,6 +747,94 @@ class OwnerAdminLoginTests(CacheIsolationMixin, TestCase):
                 },
             },
         )
+
+    @patch("service.views._rate_limit", return_value=False)
+    @patch("service.views._get_tenant_from_request", return_value=None)
+    @patch("service.views._get_owner_by_email")
+    def test_owner_login_resolves_own_tenant_without_submitted_slug_and_uses_one_query(
+        self, mocked_owner, mocked_request_tenant, mocked_rate_limit,
+    ):
+        owner = OwnerUser.objects.create(
+            email="automatic-tenant@example.com",
+            program_name="Computer Information Technology",
+            password=make_password("secret123"),
+            is_owner=True,
+            is_active=True,
+        )
+        tenant = CRTenant.objects.create(
+            name=owner.program_name,
+            schema_name="automatic_tenant_owner",
+            subdomain="automatic-tenant-owner",
+            tenant_key="A" * 20,
+            owner=owner,
+            is_active=True,
+            provisioning_state=CRTenant.PROVISIONING_READY,
+        )
+        mocked_owner.return_value = owner
+        request = RequestFactory().post(
+            "/service/api/owner-admin-login/",
+            data='{"email":"automatic-tenant@example.com","password":"secret123"}',
+            content_type="application/json",
+        )
+        request.session = self.SessionStub()
+        with self.assertNumQueries(1):
+            response = service_views.api_owner_admin_login(request)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["session"]["tenant"]["id"], tenant.id)
+        self.assertEqual(response.json()["session"]["tenant"]["path_base"], tenant.path_base)
+        self.assertEqual(request.session["tenant_id"], tenant.id)
+
+    @patch("service.views._rate_limit", return_value=False)
+    @patch("service.views._get_tenant_from_request", return_value=None)
+    @patch("service.views._get_owner_by_email")
+    def test_owner_login_rejects_submitted_slug_that_does_not_match_owner_tenant(
+        self, mocked_owner, mocked_request_tenant, mocked_rate_limit,
+    ):
+        owner = OwnerUser.objects.create(
+            email="slug-check@example.com", program_name="Slug Check",
+            password=make_password("secret123"), is_owner=True, is_active=True,
+        )
+        CRTenant.objects.create(
+            name=owner.program_name, schema_name="slug_check_owner",
+            subdomain="slug-check-owner", tenant_key="S" * 20, owner=owner,
+            is_active=True, provisioning_state=CRTenant.PROVISIONING_READY,
+        )
+        mocked_owner.return_value = owner
+        request = RequestFactory().post(
+            "/service/api/owner-admin-login/",
+            data='{"email":"slug-check@example.com","password":"secret123","tenant_slug":"someone-elses-tenant"}',
+            content_type="application/json",
+        )
+        request.session = self.SessionStub()
+        response = service_views.api_owner_admin_login(request)
+
+        self.assertEqual(response.status_code, 403)
+        self.assertIn("not your tenant", response.json()["error"].lower())
+
+    @patch("service.views._rate_limit", return_value=False)
+    @patch("service.views._get_tenant_from_request")
+    @patch("service.views._get_owner_by_email")
+    def test_owner_login_rejects_another_owners_tenant_path(
+        self, mocked_owner, mocked_request_tenant, mocked_rate_limit,
+    ):
+        owner = OwnerUser.objects.create(
+            email="path-owner@example.com", program_name="Path Owner",
+            password=make_password("secret123"), is_owner=True, is_active=True,
+        )
+        mocked_owner.return_value = owner
+        mocked_request_tenant.return_value = SimpleNamespace(owner_id=owner.id + 100)
+        request = RequestFactory().post(
+            "/t/another-owner/3/" + "T" * 20 + "/service/api/owner-admin-login/",
+            data='{"email":"path-owner@example.com","password":"secret123"}',
+            content_type="application/json",
+        )
+        request.session = self.SessionStub()
+
+        response = service_views.api_owner_admin_login(request)
+
+        self.assertEqual(response.status_code, 403)
+        self.assertNotIn("tenant_id", request.session)
 
     def test_owner_session_resolves_active_tenant_from_public_system_path(self):
         owner = OwnerUser.objects.create(
