@@ -2,10 +2,8 @@
 
 from dataclasses import dataclass
 from datetime import date, datetime, time
-from difflib import get_close_matches
 from io import BytesIO
 import re
-import time as monotonic_time
 import unicodedata
 from zipfile import BadZipFile, ZipFile
 
@@ -24,14 +22,6 @@ class ExamCohortNotFound(ExamTimetableError):
 
 
 class ExamCohortAmbiguous(ExamTimetableError):
-    pass
-
-
-class ExamCourseNotFound(ExamTimetableError):
-    pass
-
-
-class ExamCourseAmbiguous(ExamTimetableError):
     pass
 
 
@@ -85,8 +75,6 @@ TIME_RANGE = re.compile(
     r'^\s*(\d{1,2}(?::\d{2})?\s*(?:AM|PM)?)\s*(?:-|–|—|\bto\b)\s*'
     r'(\d{1,2}(?::\d{2})?\s*(?:AM|PM)?)\s*$', re.I,
 )
-EXAM_COURSE_CODE = re.compile(r'(?<![A-Z0-9])([A-Z]{2,5}\s*\d{3,6}[A-Z]?)(?!\d)', re.I)
-EXAM_TYPE_LABELS = dict(FounderExamTimetableSource.TYPE_CHOICES)
 
 
 def exam_sources_metadata():
@@ -133,18 +121,14 @@ def _cell_text(value):
 
 
 def _header_field(value):
-    return NORMALIZED_HEADER_FIELDS.get(normalize_cohort(value))
+    text = normalize_cohort(value)
+    for field, aliases in HEADER_ALIASES.items():
+        if text in {normalize_cohort(alias) for alias in aliases}:
+            return field
+    return None
 
 
-NORMALIZED_HEADER_FIELDS = {
-    normalize_cohort(alias): field
-    for field, aliases in HEADER_ALIASES.items()
-    for alias in aliases
-}
-
-
-def _load_exam_workbook(file_bytes, *, read_only=False, metrics=None):
-    zip_started = monotonic_time.perf_counter()
+def _load_exam_workbook(file_bytes, *, read_only=False):
     try:
         with ZipFile(BytesIO(file_bytes)) as archive:
             names = set(archive.namelist())
@@ -152,43 +136,31 @@ def _load_exam_workbook(file_bytes, *, read_only=False, metrics=None):
                 raise ExamTimetableError('Upload a valid .xlsx examination workbook.')
             if sum(item.file_size for item in archive.infolist()) > 120 * 1024 * 1024:
                 raise ExamTimetableError('The expanded workbook is too large to process safely.')
-        if metrics is not None:
-            metrics['zip_validation_ms'] = round((monotonic_time.perf_counter() - zip_started) * 1000, 2)
-        load_started = monotonic_time.perf_counter()
         workbook = load_workbook(BytesIO(file_bytes), read_only=read_only, data_only=True)
-        if metrics is not None:
-            metrics['workbook_load_ms'] = round((monotonic_time.perf_counter() - load_started) * 1000, 2)
     except ExamTimetableError:
         raise
-    except (BadZipFile, OSError, ValueError, KeyError, TypeError, IndexError) as exc:
+    except (BadZipFile, OSError, ValueError, KeyError) as exc:
         raise ExamTimetableError('The uploaded .xlsx workbook is damaged or unsupported.') from exc
     if not workbook.worksheets:
         raise ExamTimetableError('The workbook does not contain a worksheet.')
     return workbook
 
 
-def inspect_exam_workbook(file_bytes, metrics=None):
+def inspect_exam_workbook(file_bytes):
     """Reject workbooks without both an exam table and a supported cohort key."""
-    stats = metrics if metrics is not None else {}
-    inspection_started = monotonic_time.perf_counter()
-    grid_sections = _find_grid_sections(file_bytes, stats)
-    if grid_sections:
-        stats['workbook_format'] = 'grid'
-        stats['workbook_inspection_ms'] = round((monotonic_time.perf_counter() - inspection_started) * 1000, 2)
-        return stats
-    supported_table = stats.get('has_supported_row_table', False)
+    if _find_grid_sections(file_bytes):
+        return
+    workbook = _load_exam_workbook(file_bytes)
+    supported_table = any(
+        'cohort' in columns or _sheet_cohort(sheet.title)
+        for sheet in workbook.worksheets
+        for _header_index, columns in _find_header_rows(sheet)
+    )
     if not supported_table:
-        if stats.get('has_table_without_cohort') or stats.get('has_grid_without_cohort'):
-            raise ExamTimetableError(
-                'The examination workbook is missing cohort information. Add a cohort column, a cohort label above each grid, or a cohort name to the worksheet title.'
-            )
         raise ExamTimetableError(
             'No supported examination table and cohort key were found. Include columns for cohort, date, '
             'course code or course name, and exam time, or name each worksheet for its cohort.'
         )
-    stats['workbook_format'] = 'row_oriented'
-    stats['workbook_inspection_ms'] = round((monotonic_time.perf_counter() - inspection_started) * 1000, 2)
-    return stats
 
 
 def _grid_times(row):
@@ -199,122 +171,28 @@ def _grid_times(row):
     return times
 
 
-def _grid_cohort(row):
-    if not row:
-        return ''
-    first = _cell_text(row[0])
-    if first:
-        return first
-    # Older supported grid uploads placed the cohort in column B. Keep that
-    # compatible while preferring the actual published workbook's column A.
-    second = _cell_text(row[1] if len(row) > 1 else '')
-    return '' if TIME_RANGE.match(second) else second
-
-
 def _is_exam_day(value):
-    # The published FET workbook contains a "Wednesay" typo; validate the
-    # date suffix rather than requiring the free-text weekday to be correct.
     return bool(re.match(
-        r'^[A-Z]{3,10}\s+\d{1,2}[/-]\d{1,2}[/-]\d{4}\s*$',
+        r'^(?:MONDAY|TUESDAY|WEDNESDAY|THURSDAY|FRIDAY|SATURDAY|SUNDAY|'
+        r'MON|TUE|WED|THU|FRI|SAT|SUN)\b',
         _cell_text(value), re.I,
     ))
 
 
-def _is_cohort_annotation(value):
-    text = _cell_text(value)
-    if not text:
-        return False
-    for part in text.split(','):
-        part = part.strip()
-        opening = part.rfind('(')
-        if opening <= 0 or not re.fullmatch(r'\(\s*\d+\s*\)', part[opening:]):
-            return False
-        if not re.fullmatch(r'[A-Z][A-Z0-9 .&/-]*', part[:opening].strip(), re.I):
-            return False
-    return True
-
-
-def _grid_day_label(value, row_number):
-    text = _cell_text(value)
-    match = re.search(r'(\d{1,2}[/-]\d{1,2}[/-]\d{4})$', text)
-    if not match:
-        return text
-    for pattern in ('%d/%m/%Y', '%d-%m-%Y'):
-        try:
-            exam_date = datetime.strptime(match.group(1), pattern).date()
-            return f'{exam_date:%A} {match.group(1)}'
-        except ValueError:
-            continue
-    raise ExamTimetableError(f'Grid row {row_number} has an invalid examination date.')
-
-
-def _grid_cell_for_rows(rows, start, end, column, cohort):
-    values = []
-    marker = ''
-    for row_index in range(start, end):
-        row = rows[row_index]
-        value = _cell_text(row[column] if column < len(row) else '')
-        upper = value.upper()
-        if upper in {'-X-', 'X'}:
-            marker = value
-        elif value and upper != '---' and not (
-            _is_cohort_annotation(value)
-            and (',' in value or any(
-                _cohort_identity(part) == _cohort_identity(cohort)
-                for part in value.split(',')
-            ))
-        ) and not re.match(r'^(?:timetable generated|back to the top)\b', value, re.I):
-            values.append(value)
-    if not values:
-        blocked = marker.upper() in {'-X-', 'X'}
-        return ExamGridCell(blocked=blocked, marker=marker if blocked else '')
-    # The real grid places a course and its venue in separate cells in the
-    # dated block. This also permits course titles without a printed code.
-    return ExamGridCell(course=values[0], venue=' · '.join(dict.fromkeys(values[1:])))
-
-
-def _find_grid_sections(file_bytes, metrics=None):
+def _find_grid_sections(file_bytes):
     """Read timetable-shaped workbooks without expanding their many Excel merges."""
-    scan_started = monotonic_time.perf_counter()
-    workbook = _load_exam_workbook(file_bytes, read_only=True, metrics=metrics)
+    workbook = _load_exam_workbook(file_bytes, read_only=True)
     sections = []
-    has_supported_row_table = False
-    has_table_without_cohort = False
-    has_grid_without_cohort = False
-    cohort_validation_ms = 0.0
     try:
-        if metrics is not None:
-            metrics['worksheet_count'] = len(workbook.worksheets)
         for sheet in workbook.worksheets:
             rows = list(sheet.iter_rows(values_only=True))
-            sheet_has_cohort = bool(_sheet_cohort(sheet.title))
-            cohort_started = monotonic_time.perf_counter()
-            for row in rows:
-                columns = {}
-                for column_index, value in enumerate(row):
-                    field = _header_field(value)
-                    if field and field not in columns:
-                        columns[field] = column_index
-                has_timing = 'time' in columns or ('start' in columns and 'end' in columns)
-                has_table = 'date' in columns and ('code' in columns or 'name' in columns) and has_timing
-                if has_table:
-                    if 'cohort' in columns or sheet_has_cohort:
-                        has_supported_row_table = True
-                        break
-                    has_table_without_cohort = True
-            cohort_validation_ms += (monotonic_time.perf_counter() - cohort_started) * 1000
             headers = [(index, _grid_times(row)) for index, row in enumerate(rows)]
             headers = [(index, times) for index, times in headers if times]
             for header_position, (header_index, columns) in enumerate(headers):
-                if header_index >= 1:
-                    candidate_row = rows[header_index - 1]
-                    candidate_cohort = _grid_cohort(candidate_row)
-                    if not candidate_cohort and not sheet_has_cohort:
-                        has_grid_without_cohort = True
                 if header_index < 1:
                     continue
                 cohort_row = rows[header_index - 1]
-                cohort = _grid_cohort(cohort_row)
+                cohort = _cell_text(cohort_row[1] if len(cohort_row) > 1 else '')
                 if not cohort:
                     cohort = _sheet_cohort(sheet.title)
                     if re.fullmatch(r'SHEET\s*\d*', cohort):
@@ -327,17 +205,34 @@ def _find_grid_sections(file_bytes, metrics=None):
                     title = _cell_text(title_row[0] if title_row else '')
                 end_index = headers[header_position + 1][0] if header_position + 1 < len(headers) else len(rows)
                 days = []
-                date_rows = [
-                    index for index in range(header_index + 1, end_index)
-                    if rows[index] and _is_exam_day(rows[index][0])
-                ]
-                for date_position, row_index in enumerate(date_rows):
-                    row_end = date_rows[date_position + 1] if date_position + 1 < len(date_rows) else end_index
-                    cells = tuple(
-                        _grid_cell_for_rows(rows, row_index, row_end, column_index + 1, cohort)
-                        for column_index in range(len(columns))
-                    )
-                    days.append(ExamGridDay(_grid_day_label(rows[row_index][0], row_index + 1), cells))
+                row_index = header_index + 1
+                while row_index < end_index:
+                    row = rows[row_index]
+                    day_label = _cell_text(row[0] if row else '')
+                    if not _is_exam_day(day_label):
+                        row_index += 1
+                        continue
+                    detail_row = rows[row_index + 1] if row_index + 1 < end_index else ()
+                    if detail_row and _is_exam_day(detail_row[0] if detail_row else ''):
+                        detail_row = ()
+                    cells = []
+                    for column_index in range(len(columns)):
+                        source_column = column_index + 1
+                        value = _cell_text(row[source_column] if source_column < len(row) else '')
+                        upper_value = value.upper()
+                        blocked = upper_value in {'-X-', 'X'}
+                        course = '' if not value or upper_value in {'---', '-X-', 'X'} else value
+                        venue_value = _cell_text(
+                            detail_row[source_column] if source_column < len(detail_row) else ''
+                        )
+                        cells.append(ExamGridCell(
+                            course=course,
+                            venue=venue_value if course else '',
+                            blocked=blocked,
+                            marker=value if blocked else '',
+                        ))
+                    days.append(ExamGridDay(day_label, tuple(cells)))
+                    row_index += 2 if detail_row else 1
                 if days and any(cell.course for day in days for cell in day.cells):
                     sections.append({
                         'cohort': cohort,
@@ -347,12 +242,6 @@ def _find_grid_sections(file_bytes, metrics=None):
                     })
     finally:
         workbook.close()
-        if metrics is not None:
-            metrics['grid_scan_ms'] = round((monotonic_time.perf_counter() - scan_started) * 1000, 2)
-            metrics['has_supported_row_table'] = has_supported_row_table
-            metrics['has_table_without_cohort'] = has_table_without_cohort
-            metrics['has_grid_without_cohort'] = has_grid_without_cohort
-            metrics['cohort_validation_ms'] = round(cohort_validation_ms, 2)
     return sections
 
 
@@ -372,142 +261,6 @@ def extract_exam_timetable(file_bytes, cohort):
             time_slots=section['time_slots'], days=section['days'],
         )
     return extract_cohort_records(file_bytes, cohort)
-
-
-def _course_key(value):
-    value = unicodedata.normalize('NFKD', str(value or '')).casefold()
-    value = ''.join(character for character in value if not unicodedata.combining(character))
-    return re.sub(r'[^a-z0-9]+', '', value)
-
-
-def _catalogue_course_label(item):
-    code = _cell_text(item.get('code'))
-    title = _cell_text(item.get('title'))
-    return f'{code} — {title}'.strip(' —')
-
-
-def _catalogue_code_map(courses):
-    result = {}
-    for item in courses:
-        code = _cell_text(item.get('code'))
-        tokens = EXAM_COURSE_CODE.findall(code)
-        aliases = {_course_key(token) for token in tokens if _course_key(token)}
-        if not aliases and code:
-            aliases.add(_course_key(code))
-        for alias in aliases:
-            result.setdefault(alias, []).append(item)
-    return result
-
-
-def _resolve_catalogue_course(raw_value, courses, code_map, *, course_code=''):
-    raw = _cell_text(raw_value)
-    supplied_code = _cell_text(course_code)
-    code_tokens = EXAM_COURSE_CODE.findall(supplied_code or raw)
-    matched = []
-    unmatched_codes = []
-    if supplied_code and not code_tokens:
-        key = _course_key(supplied_code)
-        if key in code_map:
-            code_tokens = [supplied_code]
-        elif key:
-            unmatched_codes.append(supplied_code)
-    elif not supplied_code and not code_tokens and raw:
-        # Some catalogues use short numeric codes that do not fit the common
-        # printed-code expression. Only accept a code prefix already present
-        # in the authoritative catalogue.
-        compact = _course_key(raw)
-        aliases = sorted((alias for alias in code_map if compact.startswith(alias)), key=len, reverse=True)
-        if aliases:
-            longest = len(aliases[0])
-            code_tokens = [alias for alias in aliases if len(alias) == longest]
-
-    for token in code_tokens:
-        candidates = code_map.get(_course_key(token), [])
-        unique = {_course_key(item.get('cohort')) + ':' + _course_key(item.get('code')) + ':' + _course_key(item.get('title')): item for item in candidates}
-        if not unique:
-            unmatched_codes.append(token)
-            continue
-        if len(unique) > 1:
-            labels = sorted(_catalogue_course_label(item) for item in unique.values())
-            raise ExamCourseAmbiguous(
-                f'Course code {token} matches multiple class timetable courses: {", ".join(labels)}.'
-            )
-        item = next(iter(unique.values()))
-        if item not in matched:
-            matched.append(item)
-    if unmatched_codes:
-        suggestions = _course_suggestions(raw or supplied_code, courses)
-        detail = f' Suggested class timetable courses: {", ".join(suggestions)}.' if suggestions else ''
-        raise ExamCourseNotFound(
-            f'Examination course {raw or supplied_code} has no exact course-code match '
-            f'({", ".join(unmatched_codes)}).{detail}'
-        )
-    if matched:
-        return matched
-
-    name = _course_key(raw)
-    name_matches = [item for item in courses if name and _course_key(item.get('title')) == name]
-    unique = {_course_key(item.get('cohort')) + ':' + _course_key(item.get('code')) + ':' + _course_key(item.get('title')): item for item in name_matches}
-    if len(unique) == 1:
-        return [next(iter(unique.values()))]
-    if len(unique) > 1:
-        labels = sorted(_catalogue_course_label(item) for item in unique.values())
-        raise ExamCourseAmbiguous(
-            f'Examination course name {raw} matches multiple class timetable courses: {", ".join(labels)}.'
-        )
-    suggestions = _course_suggestions(raw, courses)
-    detail = f' Suggested class timetable courses: {", ".join(suggestions)}.' if suggestions else ''
-    raise ExamCourseNotFound(f'Examination course {raw or "(unnamed)"} was not found in the saved cohort catalogue.{detail}')
-
-
-def _course_suggestions(value, courses):
-    target = _course_key(value)
-    if not target:
-        return []
-    by_key = {_course_key(item.get('title')): item for item in courses if _course_key(item.get('title'))}
-    keys = get_close_matches(target, list(by_key), n=3, cutoff=0.58)
-    return [_catalogue_course_label(by_key[key]) for key in keys]
-
-
-def match_exam_timetable_courses(timetable, courses):
-    """Resolve every extracted course to this tenant cohort's saved catalogue."""
-    if not courses:
-        raise ExamCourseNotFound('The saved cohort has no courses in its class timetable catalogue.')
-    code_map = _catalogue_code_map(courses)
-    if isinstance(timetable, ExamGrid):
-        days = []
-        for day in timetable.days:
-            cells = []
-            for cell in day.cells:
-                if not cell.course:
-                    cells.append(cell)
-                    continue
-                matches = _resolve_catalogue_course(cell.course, courses, code_map)
-                canonical = ' / '.join(_catalogue_course_label(item) for item in matches)
-                cells.append(ExamGridCell(course=canonical, venue=cell.venue))
-            days.append(ExamGridDay(day.label, tuple(cells)))
-        return ExamGrid(
-            title=timetable.title, cohort=timetable.cohort,
-            time_slots=timetable.time_slots, days=tuple(days), subtitle=timetable.subtitle,
-        )
-
-    records = []
-    for record in timetable:
-        matches = _resolve_catalogue_course(
-            f'{record.course_code} {record.course_name}'.strip(), courses, code_map,
-            course_code=record.course_code,
-        )
-        for item in matches:
-            records.append(ExamRecord(
-                exam_date=record.exam_date,
-                day=record.day,
-                start_time=record.start_time,
-                end_time=record.end_time,
-                course_code=_cell_text(item.get('code')),
-                course_name=_cell_text(item.get('title')),
-                venue=record.venue,
-            ))
-    return records
 
 
 def _expanded_rows(sheet):
@@ -618,7 +371,6 @@ def extract_cohort_records(file_bytes, cohort):
     """Extract strict row-oriented tables with a cohort column or cohort sheet."""
     workbook = _load_exam_workbook(file_bytes)
     tables = [(sheet, _expanded_rows(sheet), _find_header_rows(sheet)) for sheet in workbook.worksheets]
-    workbook.close()
     candidates = []
     for sheet, rows, headers in tables:
         candidates.append(_sheet_cohort(sheet.title))
@@ -704,7 +456,7 @@ def build_exam_pdf(records, cohort, exam_type, version):
     except ImportError as exc:
         raise RuntimeError('PDF generation is unavailable because ReportLab is not installed.') from exc
 
-    exam_labels = EXAM_TYPE_LABELS
+    exam_labels = {'test1': 'Test 1', 'test2': 'Test 2', 'ue': 'UE'}
     page_size = A4
     output = BytesIO()
     styles = getSampleStyleSheet()
@@ -721,7 +473,7 @@ def build_exam_pdf(records, cohort, exam_type, version):
     story = [
         Paragraph('UNI-COT', ParagraphStyle('Brand', parent=title_style, fontSize=10, leading=12, textColor=colors.HexColor('#0f766e'))),
         Paragraph(f'{exam_labels[exam_type]} Examination Timetable', title_style),
-        Paragraph(f'Course / Cohort: {_escape_pdf(cohort)} &nbsp;&nbsp; | &nbsp;&nbsp; Source version: {version} &nbsp;&nbsp; | &nbsp;&nbsp; Generated: {timezone.localdate():%d %B %Y}', subtitle_style),
+        Paragraph(f'Cohort: {_escape_pdf(cohort)} &nbsp;&nbsp; | &nbsp;&nbsp; Source version: {version} &nbsp;&nbsp; | &nbsp;&nbsp; Generated: {timezone.localdate():%d %B %Y}', subtitle_style),
         Spacer(1, 7 * mm),
     ]
     headers = ['Date', 'Day', 'Time', 'Course code', 'Course name', 'Venue']
@@ -776,7 +528,7 @@ def build_exam_grid_pdf(timetable, exam_type, version):
     except ImportError as exc:
         raise RuntimeError('PDF generation is unavailable because ReportLab is not installed.') from exc
 
-    exam_labels = EXAM_TYPE_LABELS
+    exam_labels = {'test1': 'Test 1', 'test2': 'Test 2', 'ue': 'UE'}
     label = exam_labels.get(exam_type, 'Examination')
     visible_slots = tuple(range(len(timetable.time_slots)))
     cell_font_size = 6
@@ -828,7 +580,7 @@ def build_exam_grid_pdf(timetable, exam_type, version):
     if subtitle:
         story.append(Paragraph(subtitle, sample_heading_style))
     story.append(Paragraph(
-        f'{label} &nbsp; • &nbsp; Course / Cohort: {_escape_pdf(timetable.cohort)}'
+        f'{label} &nbsp; • &nbsp; Cohort: {_escape_pdf(timetable.cohort)}'
         f' &nbsp; • &nbsp; {_escape_pdf(version_label)}', sub_style,
     ))
     table_data = [[Paragraph('DAY / DATE', header_style)]]
@@ -905,7 +657,7 @@ def _office_exam_heading(title, exam_type):
     if not institution:
         return source_title, ''
     test = re.search(r'\bTEST\s*(IV|III|II|I|\d+)\b', source_title, re.I)
-    exam_label = f'TEST {test.group(1).upper()}' if test else {'ue': 'UE', 'supplementary': 'SUPPLEMENTARY'}.get(exam_type, 'EXAMINATION')
+    exam_label = f'TEST {test.group(1).upper()}' if test else {'ue': 'UE'}.get(exam_type, 'EXAMINATION')
     semester_label = f'{semester.group(1).upper()} SEMESTER'
     academic_year = f'YEAR {year.group(1)}/{year.group(2)}'
     subtitle = f'{_escape_pdf(semester_label)} &nbsp;&nbsp;&nbsp; {_escape_pdf(exam_label)} &nbsp;&nbsp;&nbsp; {_escape_pdf(academic_year)}'

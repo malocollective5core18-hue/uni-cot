@@ -2520,13 +2520,11 @@ footer img:hover {
 }
 
 .user-table {
-  width: calc(100% / var(--user-table-zoom));
+  width: 100%;
   border-collapse: collapse;
   table-layout: auto;
   min-width: var(--user-table-min-width-base);
-  font-size: var(--user-table-font-base);
-  transform: scale(var(--user-table-zoom));
-  transform-origin: top left;
+  font-size: calc(var(--user-table-font-base) * var(--user-table-zoom) / var(--user-table-zoom-base));
 }
 
 .user-table th {
@@ -3201,13 +3199,13 @@ footer img:hover {
 #usersTab .user-table th {
   padding: calc(var(--user-table-cell-padding-y-base) * var(--user-table-zoom) / var(--user-table-zoom-base))
            calc(13px * var(--user-table-zoom) / var(--user-table-zoom-base));
-  font-size: 0.95rem;
+  font-size: calc(0.95rem * var(--user-table-zoom) / var(--user-table-zoom-base));
 }
 
 #usersTab .user-table td {
   padding: calc(var(--user-table-cell-padding-y-base) * var(--user-table-zoom) / var(--user-table-zoom-base))
            calc(13px * var(--user-table-zoom) / var(--user-table-zoom-base));
-  font-size: 0.92rem;
+  font-size: calc(0.92rem * var(--user-table-zoom) / var(--user-table-zoom-base));
 }
 
 /* Shrink action buttons */
@@ -5138,10 +5136,8 @@ footer img:hover {
 
 <button type="button" class="timetable-shortcut" aria-label="Open timetable" onclick="openTimetableShortcut()">📅 Timetable</button>
 <style>
-.timetable-shortcut{--system-header-height:72px;position:sticky;top:calc(var(--system-header-height) + 8px);z-index:1001;display:inline-flex;align-items:center;gap:5px;width:max-content;max-width:calc(100vw - 24px);margin:8px 0 4px 12px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:999px;background:#fff;color:#164e63;text-decoration:none;font-size:11px;font-weight:650;line-height:1.2;white-space:nowrap;box-shadow:0 2px 8px rgba(15,23,42,.18);cursor:pointer;pointer-events:auto}
+.timetable-shortcut{--system-header-height:72px;position:sticky;top:calc(var(--system-header-height) + 8px);z-index:900;display:inline-flex;align-items:center;gap:5px;width:max-content;max-width:calc(100vw - 24px);margin:8px 0 4px 12px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:999px;background:#fff;color:#164e63;text-decoration:none;font-size:11px;font-weight:650;line-height:1.2;white-space:nowrap;box-shadow:0 2px 8px rgba(15,23,42,.18)}
 @media(max-width:600px){.timetable-shortcut{--system-header-height:64px;margin-left:8px;padding:7px 9px}}
-.timetable-admin-card{color:inherit;text-decoration:none}
-.timetable-shortcut:focus-visible,.timetable-admin-card:focus-visible{outline:3px solid #93c5fd;outline-offset:3px}
 </style>
 <style>
 #timetableDashboardSection[hidden]{display:none!important}
@@ -5341,11 +5337,11 @@ body.timetable-print-active>#timetableDashboardSection{display:flex!important;fl
       </div>
       {% endif %}
       <div class="admin-dashboard-grid">
-        <a class="admin-dashboard-card menu-card timetable-admin-card" href="#timetable" aria-label="Open Schedule and Venue Management" onclick="event.preventDefault(); openScheduleManagement()">
+        <div class="admin-dashboard-card menu-card" onclick="openScheduleManagement()">
           <div class="menu-card-icon">📅</div>
           <h3>Schedule and Venue Management</h3>
           <p>Manage lessons, attendance status, room changes, and venue availability</p>
-        </a>
+        </div>
         <!-- Card 1: Cards Management -->
         <div class="admin-dashboard-card menu-card" onclick="openCardManagement()">
           <div class="menu-card-icon">📋</div>
@@ -5792,9 +5788,9 @@ body.timetable-print-active>#timetableDashboardSection{display:flex!important;fl
             </div>
           </div>
           <div class="data-table-zoom-controls user-database-zoom-controls">
-            <button class="zoom-btn" type="button" onclick="changeUserManagementTableZoom(-0.1)">Zoom Out</button>
+            <button class="zoom-btn" type="button" onclick="changeUserManagementTableZoom(-0.08)">Zoom Out</button>
             <span class="zoom-level-badge" id="userManagementTableZoomBadge">88%</span>
-            <button class="zoom-btn" type="button" onclick="changeUserManagementTableZoom(0.1)">Zoom In</button>
+            <button class="zoom-btn" type="button" onclick="changeUserManagementTableZoom(0.08)">Zoom In</button>
           </div>
 
           <div class="user-table-container">
@@ -6107,7 +6103,7 @@ body.timetable-print-active>#timetableDashboardSection{display:flex!important;fl
     <div class="footer-divider"></div>
     <span>© 2025 RING-0 _from MC core</span>
   </div>
-  <div class="footer-right" id="selectedCourseFooter" data-default-course="{{ system_program_name|escape }}">{{ system_program_name }}</div>
+  <div class="footer-right">{{ system_program_name }}</div>
 </footer>
 
 <script>
@@ -7517,11 +7513,11 @@ function getUserManagementTableZoom() {
   try { storedZoom = parseFloat(localStorage.getItem(USER_MANAGEMENT_TABLE_ZOOM_KEY)); }
   catch (error) { /* Keep the default zoom when browser storage is unavailable. */ }
   const zoom = Number.isFinite(storedZoom) ? storedZoom : 0.88;
-  return Math.min(1, Math.max(0.4, zoom));
+  return Math.min(1, Math.max(0.68, zoom));
 }
 
 function applyUserManagementTableZoom(zoom) {
-  const clampedZoom = Math.min(1, Math.max(0.4, Number(zoom) || 0.88));
+  const clampedZoom = Math.min(1, Math.max(0.68, Number(zoom) || 0.88));
   const userSection = document.getElementById('userManagementSection') || document.documentElement;
   userSection.style.setProperty('--user-table-zoom', clampedZoom.toFixed(2));
   try { localStorage.setItem(USER_MANAGEMENT_TABLE_ZOOM_KEY, String(clampedZoom)); }

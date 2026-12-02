@@ -541,11 +541,6 @@ body {
 .owner-course-search input:focus { outline:2px solid var(--a2); outline-offset:1px; }
 .owner-course-status { min-height:20px; color:var(--mute); font-size:.78rem; line-height:1.5; overflow-wrap:anywhere; }
 .owner-course-status[data-state="error"] { color:#fecaca; }
-.owner-course-search-feedback { display:flex; align-items:flex-start; gap:7px; min-height:20px; }
-.owner-course-search-spinner { width:14px; height:14px; flex:0 0 14px; margin-top:2px; border:2px solid var(--rim2); border-top-color:var(--a); border-radius:50%; visibility:hidden; }
-.owner-course-search-spinner.is-active { visibility:visible; animation:owner-course-search-spin .75s linear infinite; }
-@keyframes owner-course-search-spin { to { transform:rotate(360deg); } }
-@media(prefers-reduced-motion:reduce) { .owner-course-search-spinner.is-active { animation:none; border-color:var(--a); border-right-color:transparent; } }
 .owner-course-results { display:grid; gap:7px; max-height:260px; overflow:auto; min-width:0; }
 .owner-course-result { display:grid; gap:4px; width:100%; min-width:0; padding:10px 12px; border:1px solid var(--rim1); border-radius:9px; background:var(--surf); color:var(--text); text-align:left; cursor:pointer; }
 .owner-course-result:hover,.owner-course-result[aria-pressed="true"] { border-color:var(--a2); background:var(--raise); }
@@ -837,17 +832,17 @@ body.owner-timetable-open { overflow:hidden; }
             <div class="owner-course-search" id="ownerCourseSearchPanel"
                  data-catalogue-url="{{ owner_timetable_catalogue_url|escape }}"
                  data-configuration-url="{{ owner_timetable_configuration_url|escape }}">
-              <label for="ownerCourseSearch">Find a course timetable</label>
-              <input id="ownerCourseSearch" type="search" autocomplete="off" placeholder="Module code, module name, or course name (e.g. CICT)" aria-controls="ownerCourseResults" aria-describedby="ownerCourseStatus">
-              <div class="owner-course-search-feedback"><span class="owner-course-search-spinner is-active" id="ownerCourseSearchSpinner" aria-hidden="true"></span><p class="owner-course-status" id="ownerCourseStatus" role="status" aria-live="polite">Loading the uploaded student course list…</p></div>
+              <label for="ownerCourseSearch">Search student courses</label>
+              <input id="ownerCourseSearch" type="search" autocomplete="off" placeholder="Course code, course name or cohort" aria-controls="ownerCourseResults" aria-describedby="ownerCourseStatus">
+              <p class="owner-course-status" id="ownerCourseStatus" role="status" aria-live="polite">Loading the uploaded student course list…</p>
               <div class="owner-course-results" id="ownerCourseResults" role="listbox" aria-label="Courses from the uploaded student timetable" aria-busy="true"></div>
               <div class="owner-course-selected" id="ownerCourseSelected" hidden></div>
               <p class="owner-course-current" id="ownerCourseCurrent" role="status" aria-live="polite"></p>
               <div class="owner-course-actions">
-                <button class="btn btn-g" type="button" id="saveOwnerCourseConfiguration" disabled>Save &amp; publish course timetable</button>
+                <button class="btn btn-g" type="button" id="saveOwnerCourseConfiguration" disabled>Save &amp; publish selected course</button>
                 <button class="btn btn-p" type="button" id="openOwnerTimetableOverview" aria-haspopup="dialog" aria-controls="ownerTimetableOverviewDialog">Overview</button>
               </div>
-              <button class="btn btn-g" type="button" id="retryOwnerCourseCatalogue">Refresh course list</button>
+              <button class="btn btn-g" type="button" id="retryOwnerCourseCatalogue" hidden>Retry course search</button>
             </div>
             {% endif %}
           </div>
@@ -1159,15 +1154,11 @@ var coursePanel = document.getElementById("ownerCourseSearchPanel");
 var courseInput = document.getElementById("ownerCourseSearch");
 var courseStatus = document.getElementById("ownerCourseStatus");
 var courseResults = document.getElementById("ownerCourseResults");
-var courseSearchSpinner = document.getElementById("ownerCourseSearchSpinner");
 var selectedBox = document.getElementById("ownerCourseSelected");
 var currentBox = document.getElementById("ownerCourseCurrent");
 var saveCourseButton = document.getElementById("saveOwnerCourseConfiguration");
 var retryCatalogueButton = document.getElementById("retryOwnerCourseCatalogue");
 var courseCatalogueData = [];
-var completeCourseSuggestions = [];
-var courseCatalogueLoaded = false;
-var courseCatalogueComplete = false;
 var selectedCourse = null;
 var catalogueVersion = 0;
 var catalogueRevision = 0;
@@ -1176,7 +1167,6 @@ var catalogueConfigurationError = null;
 var searchTimer = null;
 var searchController = null;
 var searchGeneration = 0;
-var localSearchGeneration = 0;
 
 function clientErrorId(){
   var token = window.crypto && window.crypto.randomUUID ? window.crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2);
@@ -1187,51 +1177,32 @@ function courseStatusMessage(message, state){
   courseStatus.textContent = message;
   courseStatus.dataset.state = state || "info";
 }
-function normalizeCourseSearch(value){
-  return String(value || "").replace(/\s+/g, " ").trim().toLocaleLowerCase();
-}
-function setCourseSearchBusy(busy){
-  if (courseSearchSpinner) courseSearchSpinner.classList.toggle("is-active", Boolean(busy));
-  if (courseResults) courseResults.setAttribute("aria-busy", String(Boolean(busy)));
-}
 function escapeHtml(value){
   return String(value || "").replace(/[&<>"']/g, function(char){ return ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[char]; });
 }
-function groupOwnerCourseResults(courses){
-  var groups = new Map();
-  courses.forEach(function(course){
-    var group = groups.get(course.cohort);
-    if (!group) {
-      group = {cohort:course.cohort, modules:[], module_count:0, availability_count:0};
-      groups.set(course.cohort, group);
-    }
-    group.modules.push({code:course.code, title:course.title, availability:course.availability || [], availability_count:course.availability_count || 0});
-    group.module_count += 1;
-    group.availability_count += Number(course.availability_count || 0);
-  });
-  return Array.from(groups.values());
-}
-function renderOwnerCourseResults(cohorts){
+function renderOwnerCourseResults(courses){
   if (!courseResults) return;
   courseResults.replaceChildren();
-  setCourseSearchBusy(false);
-  cohorts.forEach(function(course, index){
+  courseResults.setAttribute("aria-busy", "false");
+  courses.forEach(function(course, index){
     var button = document.createElement("button");
     button.type = "button";
     button.className = "owner-course-result";
     button.setAttribute("role", "option");
-    button.setAttribute("aria-pressed", String(Boolean(selectedCourse && selectedCourse.cohort === course.cohort)));
-    button.dataset.cohortIndex = String(index);
-    var modules = (course.modules || []).map(function(module){ return module.code + " — " + module.title; });
-    button.innerHTML = "<strong>" + escapeHtml(course.cohort) + "</strong><small>Modules: " + escapeHtml(modules.join(" · ")) + "</small><small>" + (course.module_count || modules.length) + " modules · " + (course.availability_count || 0) + " timetable entries</small>";
+    button.setAttribute("aria-pressed", String(Boolean(selectedCourse && selectedCourse.cohort === course.cohort && selectedCourse.code === course.code && selectedCourse.title === course.title)));
+    button.dataset.courseIndex = String(index);
+    var availability = (course.availability || []).map(function(item){ return item.day + " " + item.time + " · " + (item.venue || "Venue not set"); });
+    if (course.availability_count > availability.length) availability.push("and " + (course.availability_count - availability.length) + " more schedule entries");
+    button.innerHTML = "<strong>" + escapeHtml(course.code) + " — " + escapeHtml(course.title) + "</strong><small>" + escapeHtml(course.cohort) + " · " + (course.availability_count || 0) + " timetable entries</small><small>" + escapeHtml(availability.join("; ")) + "</small>";
     courseResults.appendChild(button);
   });
-  courseCatalogueData = cohorts;
+  courseCatalogueData = courses;
 }
 function renderSelectedCourse(){
   if (!selectedBox || !selectedCourse) return;
-  var modules = (selectedCourse.modules || []).map(function(module){ return module.code; });
-  selectedBox.textContent = "Selected timetable: " + selectedCourse.cohort + " · " + modules.length + " modules · " + (selectedCourse.availability_count || 0) + " timetable entries. All listed modules will be published.";
+  var availability = (selectedCourse.availability || []).map(function(item){ return item.day + " " + item.time + " · " + (item.venue || "Venue not set"); });
+  if (selectedCourse.availability_count > availability.length) availability.push("and " + (selectedCourse.availability_count - availability.length) + " more timetable entries");
+  selectedBox.textContent = "Selected: " + selectedCourse.code + " — " + selectedCourse.title + " · " + selectedCourse.cohort + ". " + availability.join("; ");
   selectedBox.hidden = false;
   if (saveCourseButton) saveCourseButton.disabled = !catalogueConfigurationAvailable;
 }
@@ -1247,7 +1218,7 @@ async function loadOwnerCourseCatalogue(query, initial){
   else url.searchParams.delete("q");
   if (initial) url.searchParams.set("with_state", "1");
   else url.searchParams.delete("with_state");
-  setCourseSearchBusy(true);
+  courseResults.setAttribute("aria-busy", "true");
   if (initial || !courseCatalogueData.length) courseStatusMessage("Loading courses from the processed student timetable…", "loading");
   try {
     var response = await fetch(url.toString(), {
@@ -1265,17 +1236,11 @@ async function loadOwnerCourseCatalogue(query, initial){
       if (response.redirected) diagnostic += "; sign-in redirect detected";
       courseStatusMessage((payload.error || "The course catalogue request failed. " + diagnostic + ".") + " (" + code + ") Error ID: " + failureId, "error");
       courseResults.replaceChildren();
-      setCourseSearchBusy(false);
-      if (retryCatalogueButton) {
-        retryCatalogueButton.hidden = false;
-        retryCatalogueButton.textContent = "Retry course search";
-      }
+      courseResults.setAttribute("aria-busy", "false");
+      if (retryCatalogueButton) retryCatalogueButton.hidden = false;
       return;
     }
-    if (retryCatalogueButton) {
-      retryCatalogueButton.hidden = false;
-      retryCatalogueButton.textContent = "Refresh course list";
-    }
+    if (retryCatalogueButton) retryCatalogueButton.hidden = true;
     catalogueVersion = Number(payload.source_version || 0);
     if (payload.revision !== null && payload.revision !== undefined) catalogueRevision = Number(payload.revision || 0);
     if (typeof payload.configuration_available === "boolean") {
@@ -1286,112 +1251,49 @@ async function loadOwnerCourseCatalogue(query, initial){
       }
     }
     var courses = Array.isArray(payload.courses) ? payload.courses : [];
-    var hasGroupedSuggestions = Array.isArray(payload.cohort_suggestions);
-    var cohorts = hasGroupedSuggestions ? payload.cohort_suggestions : groupOwnerCourseResults(courses);
-    if (initial && !query) {
-      courseCatalogueLoaded = true;
-      completeCourseSuggestions = cohorts.slice();
-      courseCatalogueComplete = hasGroupedSuggestions && payload.cohort_suggestions_complete === true
-        && Number(payload.total_cohorts) === completeCourseSuggestions.length;
-    }
     if (!selectedCourse && payload.configured_course) {
-      selectedCourse = cohorts.find(function(course){
-        return course.cohort === payload.configured_course.cohort;
+      selectedCourse = courses.find(function(course){
+        return course.cohort === payload.configured_course.cohort
+          && course.code === payload.configured_course.code
+          && course.title === payload.configured_course.title;
       }) || null;
       if (selectedCourse) renderSelectedCourse();
     }
-    var typedQueryDuringInitial = Boolean(initial && courseInput && normalizeCourseSearch(courseInput.value));
-    if (typedQueryDuringInitial && courseCatalogueComplete) {
-      applyLocalCourseFilter(courseInput.value);
-    } else {
-      renderOwnerCourseResults(cohorts);
-      if (typedQueryDuringInitial) {
-        courseStatusMessage("The full course list was not available locally. Checking this search with the server…", "loading");
-        void loadOwnerCourseCatalogue(normalizeCourseSearch(courseInput.value), false);
-      }
-    }
+    renderOwnerCourseResults(courses);
     if (payload.configured_course && currentBox) {
-      var configured = payload.configured_course;
-      currentBox.textContent = "Current configuration: " + configured.cohort
-        + (Array.isArray(configured.modules) ? " · " + configured.modules.length + " modules" : " · " + [configured.code, configured.title].filter(Boolean).join(" — ")) + ".";
+      currentBox.textContent = "Current configuration: " + [payload.configured_course.code, payload.configured_course.title, payload.configured_course.cohort].filter(Boolean).join(" · ") + ".";
     }
     var resultMessage = payload.total_matches === 0
         ? (query ? "No courses match this search. Try a course code, name or cohort." : "The uploaded student timetable contains no course entries.")
-        : (payload.total_cohorts || cohorts.length) + " course timetables found. Each suggestion lists the modules in that cohort. Search by module code, module name, or course name.";
-    if (initial && !courseCatalogueComplete) {
-      resultMessage += " The complete suggestion list was unavailable locally; searches will be checked by the catalogue service.";
-    }
+        : payload.total_matches + " course/cohort matches" + (payload.truncated ? " (showing first 50; refine your search)" : "") + ". Search by course code, name or cohort.";
     if (catalogueConfigurationError) {
       resultMessage += " Tenant timetable settings could not be read (" + catalogueConfigurationError.error_code + "). Saving is paused. Error ID: " + catalogueConfigurationError.error_id;
     }
-    if (!typedQueryDuringInitial) {
-      courseStatusMessage(resultMessage, catalogueConfigurationError ? "error" : (payload.total_matches ? "results" : "empty"));
-    }
+    courseStatusMessage(resultMessage, catalogueConfigurationError ? "error" : (payload.total_matches ? "results" : "empty"));
   } catch (error) {
     if (error.name === "AbortError" || generation !== searchGeneration) return;
     var failureId = clientRequestId;
     courseResults.replaceChildren();
-    courseCatalogueLoaded = !initial && courseCatalogueLoaded;
-    setCourseSearchBusy(false);
+    courseResults.setAttribute("aria-busy", "false");
     courseStatusMessage("The course catalogue service could not be reached. Retry the search. Error ID: " + failureId, "error");
-    if (retryCatalogueButton) {
-      retryCatalogueButton.hidden = false;
-      retryCatalogueButton.textContent = "Retry course search";
-    }
+    if (retryCatalogueButton) retryCatalogueButton.hidden = false;
   }
-}
-function applyLocalCourseFilter(query){
-  var normalizedQuery = normalizeCourseSearch(query);
-  var generation = ++localSearchGeneration;
-  setCourseSearchBusy(true);
-  courseStatusMessage("Filtering course timetables…", "loading");
-  window.requestAnimationFrame(function(){
-    if (generation !== localSearchGeneration) return;
-    var matches = normalizedQuery ? completeCourseSuggestions.filter(function(group){
-      var fields = [group.cohort, group.course_name, group.courseName, group.title, group.name];
-      (group.modules || []).forEach(function(module){ fields.push(module.code, module.title, module.name); });
-      return fields.some(function(field){ return normalizeCourseSearch(field).includes(normalizedQuery); });
-    }) : completeCourseSuggestions.slice();
-    renderOwnerCourseResults(matches);
-    courseStatusMessage(matches.length
-      ? matches.length + " course timetables found. All modules in each matching cohort are included."
-      : (normalizedQuery ? "No courses match this search. Try a course code, name or cohort." : "The uploaded student timetable contains no course entries."),
-      matches.length ? "results" : "empty");
-  });
-}
-function scheduleOwnerCourseSearch(){
-  if (!courseInput) return;
-  var query = normalizeCourseSearch(courseInput.value);
-  var generation = ++localSearchGeneration;
-  setCourseSearchBusy(true);
-  courseStatusMessage(courseCatalogueComplete ? "Filtering course timetables…" : "Searching course timetables…", "loading");
-  if (courseCatalogueLoaded && searchController) {
-    searchController.abort();
-    searchGeneration += 1;
-  }
-  clearTimeout(searchTimer);
-  searchTimer = setTimeout(function(){
-    if (generation !== localSearchGeneration || !courseCatalogueLoaded) return;
-    if (courseCatalogueComplete) {
-      applyLocalCourseFilter(query);
-    } else {
-      void loadOwnerCourseCatalogue(query, false);
-    }
-  }, courseCatalogueComplete ? 55 : 220);
 }
 if (coursePanel && courseInput) {
   void loadOwnerCourseCatalogue("", true);
   courseInput.addEventListener("input", function(){
-    scheduleOwnerCourseSearch();
+    clearTimeout(searchTimer);
+    var query = courseInput.value.replace(/\s+/g, " ").trim();
+    searchTimer = setTimeout(function(){ void loadOwnerCourseCatalogue(query, false); }, 220);
   });
   courseResults.addEventListener("click", function(event){
-    var button = event.target.closest("[data-cohort-index]");
+    var button = event.target.closest("[data-course-index]");
     if (!button) return;
-    selectedCourse = courseCatalogueData[Number(button.dataset.cohortIndex)] || null;
-    courseResults.querySelectorAll("[data-cohort-index]").forEach(function(option){ option.setAttribute("aria-pressed", String(option === button)); });
+    selectedCourse = courseCatalogueData[Number(button.dataset.courseIndex)] || null;
+    courseResults.querySelectorAll("[data-course-index]").forEach(function(option){ option.setAttribute("aria-pressed", String(option === button)); });
     renderSelectedCourse();
   });
-  retryCatalogueButton.addEventListener("click", function(){ void loadOwnerCourseCatalogue("", true); });
+  retryCatalogueButton.addEventListener("click", function(){ void loadOwnerCourseCatalogue(courseInput.value, true); });
 }
 if (saveCourseButton && coursePanel) saveCourseButton.addEventListener("click", async function(){
   if (!selectedCourse || !catalogueConfigurationAvailable || saveCourseButton.disabled) return;
@@ -1409,7 +1311,7 @@ if (saveCourseButton && coursePanel) saveCourseButton.addEventListener("click", 
         "X-Client-Request-ID":clientRequestId, "Accept":"application/json"
       },
       body: JSON.stringify({
-        cohort:selectedCourse.cohort,
+        cohort:selectedCourse.cohort, code:selectedCourse.code, title:selectedCourse.title,
         source_version:catalogueVersion, expected_revision:catalogueRevision
       })
     });
@@ -1423,11 +1325,11 @@ if (saveCourseButton && coursePanel) saveCourseButton.addEventListener("click", 
     }
     catalogueRevision = Number(payload.revision || catalogueRevision);
     selectedCourse = Object.assign({}, selectedCourse);
-    currentBox.textContent = "Published: " + payload.configured_course.cohort + " (" + (selectedCourse.modules || []).length + " modules, " + payload.schedule_count + " timetable entries).";
+    currentBox.textContent = "Published: " + payload.configured_course.code + " — " + payload.configured_course.title + " · " + payload.configured_course.cohort + " (" + payload.schedule_count + " timetable entries).";
     var headline = document.getElementById("ownerTimetableHeadline");
     var description = document.getElementById("ownerTimetableDescription");
     if (headline) headline.textContent = "Timetable shared with members";
-    if (description) description.textContent = "The full " + payload.configured_course.cohort + " timetable is published with all listed modules. Use course search to change this configuration; Overview opens the full editor.";
+    if (description) description.textContent = "" + payload.configured_course.code + " — " + payload.configured_course.title + " for " + payload.configured_course.cohort + " is published. Use course search to change this configuration; Overview opens the full editor.";
     courseStatusMessage("Course timetable saved and published to this tenant.", "success");
   } catch (error) {
     courseStatusMessage("The save request could not reach the timetable service. Your previous configuration was preserved. Error ID: " + clientRequestId, "error");

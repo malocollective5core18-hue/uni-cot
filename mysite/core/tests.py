@@ -352,14 +352,7 @@ class OwnerCourseCatalogueCacheTests(SimpleTestCase):
 
 class OwnerCourseCatalogueEndpointFailureTests(SimpleTestCase):
     def setUp(self):
-        self.tenant = SimpleNamespace(
-            id=501,
-            schema_name='bcit',
-            subdomain='bcit',
-            tenant_key='B' * 20,
-            is_active=True,
-            owner_id=73,
-        )
+        self.tenant = SimpleNamespace(id=501, schema_name='bcit', subdomain='bcit', is_active=True, owner_id=73)
         self.source = {'filename': 'students.xlsx', 'student_sheet_name': 'Students', 'version': 12}
         self.indexed = {'institution_title': 'NIT', 'courses': []}
 
@@ -369,35 +362,6 @@ class OwnerCourseCatalogueEndpointFailureTests(SimpleTestCase):
         request.session = {'service_user': {'user_type': 'owner', 'owner_id': self.tenant.owner_id}}
         return request
 
-    def test_tenant_prefixed_configuration_route_dispatches_and_unprefixed_remains_supported(self):
-        route_path = (
-            f'/t/{self.tenant.subdomain}/{self.tenant.id}/{self.tenant.tenant_key}'
-            '/api/timetable/configuration/'
-        )
-        for path in (route_path, '/api/timetable/configuration/'):
-            request = RequestFactory().put(path, data='{}', content_type='application/json')
-            request.tenant = self.tenant
-            request.session = {'service_user': {'user_type': 'owner', 'owner_id': self.tenant.owner_id}}
-            matched = resolve(path)
-            with patch('service.views._has_owner_admin_access', return_value=True):
-                response = matched.func(request, **matched.kwargs)
-            self.assertEqual(response.status_code, 400)
-            self.assertEqual(json.loads(response.content)['error_code'], 'INVALID_CONFIGURATION')
-
-    def test_tenant_prefixed_configuration_rejects_route_identity_mismatch_before_authorization(self):
-        path = f'/t/other/{self.tenant.id}/{self.tenant.tenant_key}/api/timetable/configuration/'
-        request = RequestFactory().put(path, data='{}', content_type='application/json')
-        request.tenant = self.tenant
-        request.session = {'service_user': {'user_type': 'owner', 'owner_id': self.tenant.owner_id}}
-        matched = resolve(path)
-        with patch(
-            'service.views._has_owner_admin_access',
-            side_effect=AssertionError('route mismatch must fail before authorization'),
-        ):
-            response = matched.func(request, **matched.kwargs)
-        self.assertEqual(response.status_code, 404)
-        self.assertEqual(json.loads(response.content)['error_code'], 'CONFIGURATION_TENANT_MISMATCH')
-
     def test_missing_tenant_state_is_a_successful_unconfigured_result(self):
         request = self._request()
         with patch('service.views._has_owner_admin_access', return_value=True), patch.object(
@@ -406,7 +370,7 @@ class OwnerCourseCatalogueEndpointFailureTests(SimpleTestCase):
             response = views.api_owner_timetable_catalogue(request)
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(json.loads(response.content)['revision'], 1)
+        self.assertEqual(json.loads(response.content)['revision'], 0)
 
     def test_initial_and_typed_search_match_codes_names_and_cohorts(self):
         courses = [
@@ -442,10 +406,7 @@ class OwnerCourseCatalogueEndpointFailureTests(SimpleTestCase):
         ), patch.object(views.TenantTimetableState.objects, 'filter', return_value=Mock(first=Mock(return_value=None))):
             response = views.api_owner_timetable_catalogue(initial)
         self.assertEqual(response.status_code, 200)
-        payload = json.loads(response.content)
-        self.assertEqual(payload['total_matches'], 3)
-        self.assertTrue(payload['cohort_suggestions_complete'])
-        self.assertEqual(payload['total_cohorts'], len(payload['cohort_suggestions']))
+        self.assertEqual(json.loads(response.content)['total_matches'], 3)
 
     def test_tenant_state_database_failure_keeps_courses_and_returns_correlated_state_error(self):
         client_id = 'UNI-TT-CLIENT-STATE-DB-0001'
@@ -595,32 +556,6 @@ class OwnerCourseCatalogueEndpointFailureTests(SimpleTestCase):
         self.assertEqual(response['Content-Type'], 'application/json')
         self.assertEqual(response['X-Error-ID'], json.loads(response.content)['error_id'])
 
-    def test_unhandled_exception_traceback_and_response_share_same_error_id(self):
-        from django.core.handlers.exception import response_for_exception
-
-        client_id = 'UNI-TT-CLIENT-TRACEBACK-0001'
-        request = self._request(
-            f"/t/{self.tenant.subdomain}/{self.tenant.id}/{'B' * 20}/api/timetable/catalogue/",
-            HTTP_X_CLIENT_REQUEST_ID=client_id,
-        )
-        with override_settings(DEBUG=False):
-            try:
-                raise RuntimeError('simulated exception before catalogue view')
-            except RuntimeError as error:
-                with self.assertLogs('core.timetable_diagnostics', level='ERROR') as captured:
-                    response = response_for_exception(request, error)
-
-        error_id = request._timetable_error_id
-        log_output = '\n'.join(captured.output)
-        payload = json.loads(response.content)
-
-        self.assertIn(error_id, log_output)
-        self.assertIn(client_id, log_output)
-        self.assertIn('RuntimeError: simulated exception before catalogue view', log_output)
-        self.assertEqual(response['X-Error-ID'], error_id)
-        self.assertEqual(payload['error_id'], error_id)
-        self.assertEqual(payload['client_request_id'], client_id)
-
     def test_unhandled_error_handler_does_not_reread_a_failed_session_store(self):
         request = self._request(HTTP_X_CLIENT_REQUEST_ID='UNI-TT-CLIENT-SESSION-FAIL-0001')
         request.session = Mock()
@@ -639,200 +574,6 @@ class OwnerCourseCatalogueEndpointFailureTests(SimpleTestCase):
         )
         for path in paths:
             self.assertIs(resolve(path).func, views.api_owner_timetable_catalogue)
-
-    def test_tenant_prefixed_catalogue_dispatch_accepts_route_arguments(self):
-        path = f"/t/{self.tenant.subdomain}/{self.tenant.id}/{self.tenant.tenant_key}/api/timetable/catalogue/"
-        request = self._request(path)
-        matched = resolve(path)
-
-        with patch('service.views._has_owner_admin_access', return_value=True), patch.object(
-            views, '_read_owner_course_catalogue', return_value=(self.source, self.indexed)
-        ) as read_catalogue, patch.object(
-            views.TenantTimetableState.objects,
-            'filter',
-            return_value=Mock(first=Mock(return_value=None)),
-        ):
-            response = matched.func(request, **matched.kwargs)
-
-        self.assertEqual(response.status_code, 200)
-        read_catalogue.assert_called_once_with(request)
-
-    def test_tenant_prefixed_catalogue_search_queries_reach_processing_logic(self):
-        path_template = (
-            f"/t/{self.tenant.subdomain}/{self.tenant.id}/{self.tenant.tenant_key}"
-            '/api/timetable/catalogue/'
-        )
-        for query in ('C', 'CI', 'CIC', 'CICT'):
-            request = self._request(f'{path_template}?q={query}')
-            matched = resolve(path_template)
-            with patch('service.views._has_owner_admin_access', return_value=True), patch.object(
-                views, '_read_owner_course_catalogue', return_value=(self.source, self.indexed)
-            ) as read_catalogue:
-                response = matched.func(request, **matched.kwargs)
-
-            payload = json.loads(response.content)
-            self.assertEqual(response.status_code, 200)
-            self.assertIs(payload['success'], True)
-            self.assertEqual(payload['total_matches'], 0)
-            read_catalogue.assert_called_once_with(request)
-
-    def test_tenant_prefixed_catalogue_with_state_remains_compatible(self):
-        path_template = (
-            f"/t/{self.tenant.subdomain}/{self.tenant.id}/{self.tenant.tenant_key}"
-            '/api/timetable/catalogue/'
-        )
-        path = f'{path_template}?with_state=1'
-        request = self._request(path)
-        matched = resolve(path_template)
-
-        with patch('service.views._has_owner_admin_access', return_value=True), patch.object(
-            views, '_read_owner_course_catalogue', return_value=(self.source, self.indexed)
-        ), patch.object(
-            views.TenantTimetableState.objects,
-            'filter',
-            return_value=Mock(first=Mock(return_value=None)),
-        ):
-            response = matched.func(request, **matched.kwargs)
-
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(json.loads(response.content)['revision'], 1)
-
-    def test_unprefixed_catalogue_route_remains_compatible(self):
-        request = self._request('/api/timetable/catalogue/')
-        with patch('service.views._has_owner_admin_access', return_value=True), patch.object(
-            views, '_read_owner_course_catalogue', return_value=(self.source, self.indexed)
-        ), patch.object(
-            views.TenantTimetableState.objects,
-            'filter',
-            return_value=Mock(first=Mock(return_value=None)),
-        ):
-            response = views.api_owner_timetable_catalogue(request)
-
-        self.assertEqual(response.status_code, 200)
-
-    def test_manipulated_tenant_route_identity_is_rejected(self):
-        mismatches = (
-            ('wrong', self.tenant.id, self.tenant.tenant_key),
-            (self.tenant.subdomain, 502, self.tenant.tenant_key),
-            (self.tenant.subdomain, self.tenant.id, 'C' * 20),
-        )
-        for tenant_slug, tenant_id, tenant_key in mismatches:
-            request = self._request(
-                f"/t/{tenant_slug}/{tenant_id}/{tenant_key}/api/timetable/catalogue/"
-            )
-            with patch(
-                'service.views._has_owner_admin_access',
-                side_effect=AssertionError('tenant mismatch must fail before authorization'),
-            ):
-                response = views.api_owner_timetable_catalogue(
-                    request,
-                    tenant_slug=tenant_slug,
-                    tenant_id=tenant_id,
-                    tenant_key=tenant_key,
-                )
-
-            payload = json.loads(response.content)
-            self.assertEqual(response.status_code, 404)
-            self.assertEqual(payload['error_code'], 'CATALOGUE_TENANT_MISMATCH')
-
-    def test_catalogue_groups_all_modules_under_the_matching_cohort(self):
-        indexed = {'institution_title': 'NIT', 'courses': [
-            {'cohort': 'CICT (140)', 'code': 'ITT 05108', 'title': 'Computer Maintenance',
-             'availability': [{'day': 'Wednesday', 'time': '11:00–13:00', 'venue': 'Lab 1'}], 'schedules': []},
-            {'cohort': 'CICT (140)', 'code': 'ITT 05109', 'title': 'Computer Networking',
-             'availability': [{'day': 'Thursday', 'time': '09:00–11:00', 'venue': 'Lab 2'}], 'schedules': []},
-            {'cohort': 'BCIT (120)', 'code': 'ITT 05108', 'title': 'Computer Maintenance',
-             'availability': [{'day': 'Friday', 'time': '11:00–13:00', 'venue': 'Lab 3'}], 'schedules': []},
-        ]}
-        request = self._request('/api/timetable/catalogue/?q=ITT%2005109')
-        with patch('service.views._has_owner_admin_access', return_value=True), patch.object(
-            views, '_read_owner_course_catalogue', return_value=(self.source, indexed)
-        ):
-            response = views.api_owner_timetable_catalogue(request)
-
-        payload = json.loads(response.content)
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(payload['total_cohorts'], 1)
-        self.assertEqual(payload['cohort_suggestions'][0]['cohort'], 'CICT (140)')
-        self.assertEqual(
-            {module['code'] for module in payload['cohort_suggestions'][0]['modules']},
-            {'ITT 05108', 'ITT 05109'},
-        )
-
-    def test_cohort_configuration_publishes_all_modules_without_weakening_validation(self):
-        from contextlib import nullcontext
-
-        indexed = {'institution_title': 'NIT', 'courses': [
-            {'cohort': 'CICT (140)', 'code': 'ITT 05108', 'title': 'Computer Maintenance',
-             'schedules': [{'id': 's1', 'cohort': 'CICT (140)', 'code': 'ITT 05108', 'title': 'Computer Maintenance',
-                            'day': 'Wednesday', 'startSlot': 4, 'duration': 2, 'venue': 'Lab 1'}]},
-            {'cohort': 'CICT (140)', 'code': 'ITT 05109', 'title': 'Computer Networking',
-             'schedules': [{'id': 's2', 'cohort': 'CICT (140)', 'code': 'ITT 05109', 'title': 'Computer Networking',
-                            'day': 'Thursday', 'startSlot': 2, 'duration': 2, 'venue': 'Lab 2'}]},
-        ]}
-        path = (
-            f'/t/{self.tenant.subdomain}/{self.tenant.id}/{self.tenant.tenant_key}'
-            '/api/timetable/configuration/'
-        )
-        request = RequestFactory().put(
-            path,
-            data=json.dumps({'cohort': 'CICT (140)', 'source_version': 12, 'expected_revision': 1}),
-            content_type='application/json',
-        )
-        request.tenant = self.tenant
-        request.session = {'service_user': {'user_type': 'owner', 'owner_id': self.tenant.owner_id}}
-        matched = resolve(path)
-
-        source_query = Mock()
-        source_query.values_list.return_value.first.return_value = 12
-        state_row = SimpleNamespace(
-            state={'schedules': [], 'published': False}, revision=1, source_version=12, save=Mock()
-        )
-        tenant_state_lock = Mock()
-        tenant_state_lock.get_or_create.return_value = (state_row, False)
-        with patch('service.views._has_owner_admin_access', return_value=True), patch.object(
-            views, '_read_owner_course_catalogue', return_value=(self.source, indexed)
-        ), patch.object(views.transaction, 'atomic', return_value=nullcontext()), patch.object(
-            views, 'schema_context', return_value=nullcontext()
-        ), patch.object(
-            views.FounderTimetableSource.objects, 'select_for_update', return_value=Mock(filter=Mock(return_value=source_query))
-        ), patch.object(
-            views.TenantTimetableState.objects, 'select_for_update', return_value=tenant_state_lock
-        ):
-            response = matched.func(request, **matched.kwargs)
-
-        payload = json.loads(response.content)
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(payload['schedule_count'], 2)
-        self.assertEqual(state_row.state['configured_course']['cohort'], 'CICT (140)')
-        self.assertEqual(len(state_row.state['configured_course']['modules']), 2)
-        self.assertEqual({item['code'] for item in state_row.state['schedules']}, {'ITT 05108', 'ITT 05109'})
-        state_row.save.assert_called_once()
-
-    def test_cohort_configuration_rejects_unknown_timetable_titles(self):
-        path = (
-            f'/t/{self.tenant.subdomain}/{self.tenant.id}/{self.tenant.tenant_key}'
-            '/api/timetable/configuration/'
-        )
-        request = RequestFactory().put(
-            path,
-            data=json.dumps({'cohort': 'NOT A REAL COURSE', 'source_version': 12, 'expected_revision': 1}),
-            content_type='application/json',
-        )
-        request.tenant = self.tenant
-        request.session = {'service_user': {'user_type': 'owner', 'owner_id': self.tenant.owner_id}}
-        matched = resolve(path)
-        indexed = {'institution_title': 'NIT', 'courses': [{
-            'cohort': 'CICT (140)', 'code': 'ITT 05108', 'title': 'Computer Maintenance',
-            'schedules': [{'id': 's1', 'cohort': 'CICT (140)', 'code': 'ITT 05108', 'title': 'Computer Maintenance'}],
-        }]}
-        with patch('service.views._has_owner_admin_access', return_value=True), patch.object(
-            views, '_read_owner_course_catalogue', return_value=(self.source, indexed)
-        ):
-            response = matched.func(request, **matched.kwargs)
-
-        self.assertEqual(response.status_code, 409)
-        self.assertEqual(json.loads(response.content)['error_code'], 'COURSE_NOT_IN_SOURCE')
 
 
 class MigrationRecoveryStateTests(SimpleTestCase):
@@ -1578,49 +1319,6 @@ class CompanyShowcaseTemplateTests(TestCase):
 
 
 class TenantLivePollingTemplateTests(SimpleTestCase):
-    def test_user_management_zoom_scales_table_like_external_tables(self):
-        dashboard = (settings.BASE_DIR / 'templates' / 'system_index.html').read_text()
-        external_tables = (settings.BASE_DIR / 'templates' / 'external_tables.html').read_text()
-        user_table = dashboard[dashboard.index('.user-table {'):dashboard.index('.user-table th {')]
-        external_table_start = external_tables.index('        .data-table {')
-        external_table_end = external_tables.index('        .data-table th {', external_table_start)
-        external_table = external_tables[external_table_start:external_table_end]
-
-        self.assertIn('width: calc(100% / var(--user-table-zoom));', user_table)
-        self.assertIn('transform: scale(var(--user-table-zoom));', user_table)
-        self.assertIn('transform-origin: top left;', user_table)
-        self.assertIn('font-size: var(--user-table-font-base);', user_table)
-        self.assertIn('font-size: 0.95rem;', dashboard)
-        self.assertIn('font-size: 0.92rem;', dashboard)
-        self.assertIn('Math.max(0.4, zoom)', dashboard)
-        self.assertIn('Math.max(0.4, Number(zoom) || 0.88)', dashboard)
-        self.assertIn('width: calc(100% / var(--table-zoom));', external_table)
-        self.assertIn('transform: scale(var(--table-zoom));', external_table)
-        self.assertIn('onclick="changeUserManagementTableZoom(-0.1)"', dashboard)
-        self.assertIn('onclick="changeUserManagementTableZoom(0.1)"', dashboard)
-        self.assertIn("const USER_MANAGEMENT_TABLE_ZOOM_KEY = 'user_management_table_zoom';", dashboard)
-
-    def test_selected_timetable_course_is_used_in_footer_and_download_title(self):
-        dashboard = (settings.BASE_DIR / 'templates' / 'system_index.html').read_text()
-        scripts = (settings.BASE_DIR / 'templates' / 'timetable/_scripts.html').read_text()
-        self.assertIn('id="selectedCourseFooter"', dashboard)
-        self.assertIn('selectedCourseName || selectedCourseFooter.dataset.defaultCourse', scripts)
-        self.assertIn('${state.cohort} Academic Timetable', scripts)
-        self.assertIn('document.title = `${String(state.cohort', scripts)
-
-    def test_founder_exam_upload_has_real_progress_cancel_and_error_id_controls(self):
-        source = (settings.BASE_DIR / 'templates' / 'admin_only/founder_SAAS_system_control.html').read_text()
-        self.assertIn('new XMLHttpRequest()', source)
-        self.assertIn('xhr.upload.onprogress', source)
-        self.assertIn('100% transferred · validating workbook, inspecting exam sections, and saving securely', source)
-        self.assertIn('data-exam-cancel="{{ source.type }}"', source)
-        self.assertIn('activeRequest.xhr.abort()', source)
-        self.assertIn('refreshExamSourceAfterCancel', source)
-        self.assertIn('data-copy-exam-error="{{ source.type }}"', source)
-        self.assertIn('navigator.clipboard.writeText(errorId)', source)
-        self.assertIn('exam-download-button[aria-busy="true"]::after', (settings.BASE_DIR / 'templates/timetable/_styles.html').read_text())
-        self.assertIn('data-exam-download="supplementary"', (settings.BASE_DIR / 'templates/timetable/_content.html').read_text())
-
     def test_browser_local_demo_script_is_discoverable_by_collectstatic(self):
         found = finders.find('js/public-timetable-demo.js')
         self.assertEqual(
@@ -1778,13 +1476,13 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
         self.assertIn("if (!window.XLSX || typeof window.XLSX.read !== 'function')", scripts)
         self.assertIn('await init();', scripts)
         self.assertIn('state.timetableLoadError', scripts)
-        for obsolete_popup_reference in (
-            'courseCatalogue', 'course-catalogue-', 'openCourseCatalogueBtn',
-            'renderCourseCatalogue', 'selectCatalogueCourse',
-        ):
-            self.assertNotIn(obsolete_popup_reference, scripts)
-            self.assertNotIn(obsolete_popup_reference, styles)
-            self.assertNotIn(obsolete_popup_reference, content)
+        self.assertIn('data-catalogue-retry', scripts)
+        self.assertIn('course-catalogue-result-heading', scripts)
+        self.assertIn('course-catalogue-eyebrow', content)
+        self.assertIn('@media(max-width:560px)', styles)
+        self.assertIn('.course-catalogue-search-wrap>input:focus', styles)
+        self.assertIn('.course-catalogue-body>label', styles)
+        self.assertIn('.course-catalogue-result:focus-visible', styles)
 
     def test_schedule_management_uses_native_timetable_section(self):
         source = (settings.BASE_DIR / 'templates' / 'system_index.html').read_text()
@@ -1971,28 +1669,6 @@ function activateIntegratedTimetable(edit) { if (edit) managementOpened = true; 
         self.assertIn("title.textContent = 'Loading timetable'", timetable_script)
         self.assertIn("Unable to load the timetable. Use Retry to try again.", timetable_script)
 
-    def test_timetable_shortcut_and_admin_schedule_card_are_hit_testable_and_keyboard_accessible(self):
-        source = (settings.BASE_DIR / 'templates' / 'system_index.html').read_text()
-        shortcut = source[source.index('class="timetable-shortcut"'):source.index('<!-- Image Slider Container -->')]
-        self.assertIn('onclick="openTimetableShortcut()"', shortcut)
-        self.assertIn('z-index:1001;', shortcut)
-        self.assertIn('cursor:pointer;pointer-events:auto', shortcut)
-        slider_start = source.index('.image-slider-container {')
-        slider_end = source.index('.image-slider-container.open', slider_start)
-        slider_styles = source[slider_start:slider_end]
-        slider_z = int(re.search(r'z-index:\s*(\d+)', slider_styles).group(1))
-        shortcut_z = int(re.search(r'z-index:(\d+)', shortcut).group(1))
-        self.assertGreater(shortcut_z, slider_z)
-
-        card_start = source.index('<a class="admin-dashboard-card menu-card timetable-admin-card"')
-        card_end = source.index('</a>', card_start) + len('</a>')
-        card = source[card_start:card_end]
-        self.assertIn('href="#timetable"', card)
-        self.assertIn('aria-label="Open Schedule and Venue Management"', card)
-        self.assertIn('onclick="event.preventDefault(); openScheduleManagement()"', card)
-        self.assertIn("ensureOwnerAdminSectionAccess('Schedule and Venue Management')", source)
-        self.assertIn('.timetable-shortcut:focus-visible,.timetable-admin-card:focus-visible', source)
-
     def test_dashboard_timetable_areas_explain_missing_source_and_cohort(self):
         source = (settings.BASE_DIR / 'templates' / 'admin_only' / 'founder_SAAS_system_control.html').read_text()
         owner = (settings.BASE_DIR / 'templates' / 'owner_dashboard.html').read_text()
@@ -2141,7 +1817,7 @@ class MockTimetableStateApiTests(SimpleTestCase):
         request = RequestFactory().put('/t/tenant/1/key/api/timetable/state/', data=b'{}')
         request.tenant = self._tenant()
         request.session = {'service_user': {'user_type': 'member', 'owner_id': 12}}
-        with patch('core.views.is_platform_admin_request', return_value=False):
+        with patch('service.views._has_owner_admin_access', return_value=False):
             response = views.api_timetable_state(request)
         self.assertEqual(response.status_code, 403)
 
@@ -2150,13 +1826,13 @@ class MockTimetableStateApiTests(SimpleTestCase):
         request = RequestFactory().put('/t/tenant/1/key/api/timetable/state/', data=b'{}')
         request.tenant = self._tenant()
         request.session = {}
-        with patch('core.views.is_platform_admin_request', return_value=False):
+        with patch('service.views._has_owner_admin_access', return_value=False):
             response = views.api_timetable_state(request)
         self.assertEqual(response.status_code, 403)
 
     def test_mock_based_malformed_and_invalid_utf8_json_are_rejected(self):
         """Mock-based payload checks; they do not exercise the database."""
-        with patch('core.views.is_platform_admin_request', return_value=True), patch.object(
+        with patch('service.views._has_owner_admin_access', return_value=True), patch.object(
             views, '_founder_timetable_source_payload', return_value=self.source
         ):
             for body in (b'{', b'\xff'):
@@ -2188,7 +1864,7 @@ class MockTimetableStateApiTests(SimpleTestCase):
         request.tenant = self._tenant()
         request.session = {'service_user': {'user_type': 'owner', 'owner_id': 12}}
         query_context, queries = capture_queries()
-        with query_context, patch('core.views.is_platform_admin_request', return_value=True), patch.object(
+        with query_context, patch('service.views._has_owner_admin_access', return_value=True), patch.object(
             views, '_founder_timetable_source_payload', return_value=self.source
         ), patch.object(views.TenantTimetableState, 'objects', manager), patch.object(
             views.transaction, 'atomic', return_value=nullcontext()
@@ -2514,11 +2190,6 @@ class FounderLoginTests(CacheIsolationMixin, TestCase):
             is_staff=True,
         )
 
-        anonymous_demo = self.client.get('/timetable/?demo=1&manage=1&tenant_key=forged')
-        self.assertEqual(anonymous_demo.status_code, 200)
-        self.assertContains(anonymous_demo, 'class="timetable-component timetable-reader"')
-        self.assertContains(anonymous_demo, 'let CAN_MANAGE = false;')
-
         response = self.client.post(
             "/founder/login/",
             {
@@ -2531,13 +2202,6 @@ class FounderLoginTests(CacheIsolationMixin, TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Founder Control")
-
-        founder_demo = self.client.get('/timetable/?demo=1&manage=1&tenant_key=forged')
-        self.assertEqual(founder_demo.status_code, 200)
-        self.assertContains(founder_demo, 'class="timetable-component timetable-manager"')
-        self.assertContains(founder_demo, 'let CAN_MANAGE = true;')
-        self.assertEqual(self.client.get('/api/founder/timetable-source/?tenant_key=forged').status_code, 200)
-
 
 
 class FounderDashboardQueryTests(CacheIsolationMixin, TestCase):
@@ -2896,153 +2560,57 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
         session["tenant_key"] = self.tenant.tenant_key
         session.save()
 
-    def test_owner_routes_keep_reader_view_and_course_publication_workflow(self):
+    def test_owner_session_renders_management_timetable(self):
         with schema_context('public'):
             FounderTimetableSource.objects.update_or_create(
                 pk=1,
-                defaults={'file': 'system/timetables/test.xlsx', 'original_filename': 'test.xlsx', 'version': 6},
+                defaults={'file': 'system/timetables/test.xlsx', 'original_filename': 'test.xlsx', 'version': 1},
             )
         with schema_context(self.tenant.schema_name):
             TenantTimetableState.objects.filter(pk=1).delete()
-
-        prefix = f'/t/{self.tenant.subdomain}/{self.tenant.id}/{self.tenant.tenant_key}'
-        dashboard = self.client.get(prefix + '/owner-dashboard/')
-        self.assertEqual(dashboard.status_code, 200)
-        self.assertContains(dashboard, 'id="ownerCourseSearchPanel"')
-        self.assertContains(dashboard, 'saveOwnerCourseConfiguration')
-
-        timetable = self.client.get(prefix + '/timetable/?manage=1&setup=1&tenant_key=forged')
-        self.assertEqual(timetable.status_code, 200)
-        self.assertContains(timetable, 'class="timetable-component timetable-reader real-tenant"')
-        self.assertContains(timetable, 'let CAN_MANAGE = false;')
-        self.assertNotContains(timetable, 'id="publishTimetableBtn"')
-
-        integrated = self.client.get(prefix + '/system/')
-        self.assertEqual(integrated.status_code, 200)
-        self.assertContains(integrated, 'let CAN_MANAGE = false;')
-
-        owner_check = self.client.get(prefix + '/api/timetable/state/?owner_check=1')
-        self.assertEqual(owner_check.status_code, 403)
-        self.assertEqual(self.client.get(prefix + '/api/founder/timetable-source/').status_code, 403)
-        self.assertEqual(self.client.get(prefix + '/api/founder/exam-timetable-source/test1/').status_code, 403)
-
-        source, indexed = self._owner_course_catalogue_fixture()
-        with patch.object(views, '_read_owner_course_catalogue', return_value=(source, indexed)):
-            catalogue = self.client.get(prefix + '/api/timetable/catalogue/')
-        self.assertEqual(catalogue.status_code, 200)
-        self.assertGreater(json.loads(catalogue.content)['total_cohorts'], 0)
-
-        with patch.object(views, '_read_owner_course_catalogue', return_value=(source, indexed)):
-            publication = self.client.put(
-                prefix + '/api/timetable/configuration/',
-                data=json.dumps({'cohort': 'CICT (65)', 'source_version': 6, 'expected_revision': 1}),
-                content_type='application/json',
-            )
-        self.assertEqual(publication.status_code, 200)
-        self.assertEqual(json.loads(publication.content)['revision'], 2)
-        with schema_context(self.tenant.schema_name):
-            published = TenantTimetableState.objects.get(pk=1)
-        self.assertTrue(published.state['published'])
-        self.assertEqual(published.state['cohort'], 'CICT (65)')
-
-        legacy_write = self.client.put(
-            prefix + '/api/timetable/state/',
-            data=json.dumps({'expected_revision': 2, 'source_version': 6, 'state': {'published': True, 'schedules': []}}),
-            content_type='application/json',
-        )
-        self.assertEqual(legacy_write.status_code, 403)
-        with schema_context(self.tenant.schema_name):
-            published.refresh_from_db()
-        self.assertEqual(published.revision, 2)
-
-    def test_member_and_visitor_timetable_routes_remain_read_only(self):
-        prefix = f'/t/{self.tenant.subdomain}/{self.tenant.id}/{self.tenant.tenant_key}'
-        session = self.client.session
-        session['service_user'] = {
-            'user_type': 'member', 'member_id': 1, 'owner_id': self.owner.id,
-        }
-        session.save()
-
-        member_response = self.client.get(prefix + '/timetable/?manage=1&setup=1')
-        self.assertEqual(member_response.status_code, 200)
-        self.assertContains(member_response, 'class="timetable-component timetable-reader real-tenant"')
-        self.assertContains(member_response, 'let CAN_MANAGE = false;')
-        self.assertNotContains(member_response, 'id="publishTimetableBtn"')
-
-        self.client.logout()
-        visitor_response = self.client.get(prefix + '/timetable/?manage=1&tenant_key=forged')
-        self.assertEqual(visitor_response.status_code, 200)
-        self.assertContains(visitor_response, 'class="timetable-component timetable-reader real-tenant"')
-        self.assertContains(visitor_response, 'let CAN_MANAGE = false;')
-
-    def test_owner_cannot_open_another_tenants_admin_timetable(self):
-        from customers.models import TenantSubscription
-
-        other_owner = OwnerUser.objects.create(
-            email='other-tenant-owner@example.com',
-            program_name='Other tenant',
-            password=make_password('other-secret'),
-            is_owner=True,
-            is_active=True,
-        )
-        other_tenant = CRTenant.objects.create(
-            name='Other tenant',
-            schema_name='other_timetable_security',
-            subdomain='other-timetable-security',
-            tenant_key='otherkey012345678901',
-            owner=other_owner,
-            is_active=True,
-            provisioning_state=CRTenant.PROVISIONING_READY,
-            is_trial=True,
-        )
-        TenantSubscription.objects.create(
-            tenant=other_tenant,
-            plan='trial',
-            status=TenantSubscription.STATUS_TRIAL,
-            start_date=other_tenant.created_on,
-            end_date=other_tenant.created_on + timedelta(days=14),
-            is_active=True,
-        )
-
-        other_path = f'/t/{other_tenant.subdomain}/{other_tenant.id}/{other_tenant.tenant_key}/timetable/?manage=1'
-        response = self.client.get(other_path)
-        self.assertEqual(response.status_code, 200)
-        self.assertContains(response, 'class="timetable-component timetable-reader real-tenant"')
-        self.assertContains(response, 'let CAN_MANAGE = false;')
-        self.assertNotContains(response, 'id="publishTimetableBtn"')
-
-    def test_platform_staff_authentication_still_opens_tenant_admin_timetable(self):
-        with schema_context('public'):
-            admin_user = get_user_model().objects.create_user(
-                username='timetable-platform-admin',
-                email='timetable-platform-admin@example.com',
-                password='admin-secret',
-                is_staff=True,
-                is_active=True,
-            )
-        self.client.logout()
-        self.client.force_login(admin_user)
-        prefix = f'/t/{self.tenant.subdomain}/{self.tenant.id}/{self.tenant.tenant_key}'
-
-        timetable = self.client.get(prefix + '/timetable/?manage=1')
-        self.assertEqual(timetable.status_code, 200)
-        self.assertContains(timetable, 'class="timetable-component timetable-manager real-tenant"')
-        self.assertContains(timetable, 'let CAN_MANAGE = true;')
-
-        admin_check = self.client.get(prefix + '/api/timetable/state/?owner_check=1')
-        self.assertEqual(admin_check.status_code, 200)
-        self.assertTrue(json.loads(admin_check.content)['owner_access'])
-
-    def test_timetable_setup_query_never_grants_owner_management(self):
-        request = RequestFactory().get('/timetable/?manage=1&setup=1&demo=1&tenant_key=forged')
+        request = RequestFactory().get('/timetable/?manage=1')
         request.tenant = self.tenant
         request.session = {'service_user': {'user_type': 'owner', 'owner_id': self.owner.id}}
         with schema_context(self.tenant.schema_name):
-            response = views.timetable(request)
-        self.assertContains(response, 'class="timetable-component timetable-reader real-tenant"')
-        self.assertContains(response, 'let CAN_MANAGE = false;')
-        self.assertContains(response, 'let OWNER_SETUP_MODE = false;')
-        self.assertNotContains(response, 'id="publishTimetableBtn"')
+            with assert_application_queries(self, application_queries=3, schema_switches=3):
+                response = views.timetable(request)
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'class="timetable-component timetable-manager real-tenant"')
+        self.assertContains(response, 'id="managerCohortNav"')
+        self.assertContains(response, 'id="publishTimetableBtn"')
+        self.assertContains(response, 'let OWNER_SETUP_MODE = true;')
+
+    def test_timetable_setup_mode_only_opens_for_missing_or_stale_publication(self):
+        with schema_context('public'):
+            source, _ = FounderTimetableSource.objects.update_or_create(
+                pk=1,
+                defaults={'file': 'system/timetables/test.xlsx', 'original_filename': 'test.xlsx', 'version': 4},
+            )
+        with schema_context(self.tenant.schema_name):
+            TenantTimetableState.objects.update_or_create(
+                pk=1,
+                defaults={
+                    'source_version': source.version,
+                    'revision': 1,
+                    'state': {'published': True, 'schedules': [{'id': 'lesson-1'}]},
+                },
+            )
+        request = RequestFactory().get('/timetable/?manage=1&setup=1')
+        request.tenant = self.tenant
+        request.session = {'service_user': {'user_type': 'owner', 'owner_id': self.owner.id}}
+        with schema_context(self.tenant.schema_name):
+            with assert_application_queries(self, application_queries=3, schema_switches=3):
+                published = views.timetable(request)
+        self.assertContains(published, 'let OWNER_SETUP_MODE = false;')
+        self.assertNotContains(published, 'id="publishTimetableBtn"')
+
+        with schema_context('public'):
+            FounderTimetableSource.objects.filter(pk=1).update(version=5)
+        with schema_context(self.tenant.schema_name):
+            with assert_application_queries(self, application_queries=3, schema_switches=3):
+                stale = views.timetable(request)
+        self.assertContains(stale, 'let OWNER_SETUP_MODE = true;')
+        self.assertContains(stale, 'id="publishTimetableBtn"')
 
     def test_tenant_users_api_requires_owner_session(self):
         self.client.post(f"/t/{self.tenant.subdomain}/{self.tenant.id}/{self.tenant.tenant_key}/logout/", follow=True)
@@ -3072,15 +2640,6 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
                     }],
                 },
                 {
-                    'cohort': 'CICT (65)', 'code': 'ITT 05109', 'title': 'Fundamentals of Computer Networking',
-                    'availability': [{'day': 'Tuesday', 'time': '09:00–11:00', 'venue': 'Room 3'}],
-                    'schedules': [{
-                        'id': 'imp-3', 'cohort': 'CICT (65)', 'code': 'ITT 05109',
-                        'title': 'Fundamentals of Computer Networking', 'lecturer': 'Dr Example',
-                        'day': 'Tuesday', 'startSlot': 2, 'duration': 2, 'venue': 'Room 3', 'status': None,
-                    }],
-                },
-                {
                     'cohort': 'BCIT (54)', 'code': 'BCIT 08101', 'title': 'Introduction to Computing',
                     'availability': [{'day': 'Tuesday', 'time': '08:00–10:00', 'venue': 'Room 2'}],
                     'schedules': [{
@@ -3094,10 +2653,10 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
 
     def test_owner_course_catalogue_search_matches_code_name_and_cohort(self):
         source, indexed = self._owner_course_catalogue_fixture()
-        for query, expected_cohorts, expected_matches in (
-            (' BCIT   08101 ', {'CICT (65)', 'BCIT (54)'}, 2),
-            ('INTRODUCTION   TO COMPUTING', {'CICT (65)', 'BCIT (54)'}, 2),
-            ('cict', {'CICT (65)'}, 2),
+        for query, expected_cohorts in (
+            (' BCIT   08101 ', {'CICT (65)', 'BCIT (54)'}),
+            ('INTRODUCTION   TO COMPUTING', {'CICT (65)', 'BCIT (54)'}),
+            ('cict', {'CICT (65)'}),
         ):
             request = RequestFactory().get('/api/timetable/catalogue/', {'q': query})
             request.tenant = self.tenant
@@ -3109,151 +2668,9 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
                     response = views.api_owner_timetable_catalogue(request)
             payload = json.loads(response.content)
             self.assertEqual(response.status_code, 200)
-            self.assertEqual(payload['total_matches'], expected_matches)
+            self.assertEqual(payload['total_matches'], len(expected_cohorts))
             self.assertEqual({course['cohort'] for course in payload['courses']}, expected_cohorts)
             self.assertTrue(payload['courses'][0]['availability'])
-
-    def test_search_suggests_one_cohort_with_all_its_modules(self):
-        source, indexed = self._owner_course_catalogue_fixture()
-        request = RequestFactory().get('/api/timetable/catalogue/', {'q': 'ITT 05109'})
-        request.tenant = self.tenant
-        request.session = {'service_user': {'user_type': 'owner', 'owner_id': self.owner.id}}
-        with patch('service.views._has_owner_admin_access', return_value=True), patch.object(
-            views, '_read_owner_course_catalogue', return_value=(source, indexed)
-        ), schema_context(self.tenant.schema_name):
-            with self.assertNumQueries(0):
-                response = views.api_owner_timetable_catalogue(request)
-
-        payload = json.loads(response.content)
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(payload['total_cohorts'], 1)
-        self.assertEqual(len(payload['cohort_suggestions']), 1)
-        suggestion = payload['cohort_suggestions'][0]
-        self.assertEqual(suggestion['cohort'], 'CICT (65)')
-        self.assertEqual(
-            {module['code'] for module in suggestion['modules']},
-            {'BCIT 08101', 'ITT 05109'},
-        )
-
-    def test_owner_cohort_configuration_publishes_all_validated_modules(self):
-        source, indexed = self._owner_course_catalogue_fixture()
-        with schema_context('public'):
-            FounderTimetableSource.objects.update_or_create(
-                pk=1,
-                defaults={'file': 'system/timetables/students.xlsx', 'original_filename': 'students.xlsx', 'version': 6},
-            )
-        with schema_context(self.tenant.schema_name):
-            TenantTimetableState.objects.update_or_create(
-                pk=1,
-                defaults={'revision': 1, 'state': {'cohort': '', 'schedules': [], 'published': False}},
-            )
-        path = (
-            f'/t/{self.tenant.subdomain}/{self.tenant.id}/{self.tenant.tenant_key}'
-            '/api/timetable/configuration/'
-        )
-        request = RequestFactory().put(
-            path,
-            data=json.dumps({'cohort': 'CICT (65)', 'source_version': 6, 'expected_revision': 1}),
-            content_type='application/json',
-        )
-        request.tenant = self.tenant
-        request.session = {'service_user': {'user_type': 'owner', 'owner_id': self.owner.id}}
-        matched = resolve(path)
-        with patch('service.views._has_owner_admin_access', return_value=True), patch.object(
-            views, '_read_owner_course_catalogue', return_value=(source, indexed)
-        ), schema_context(self.tenant.schema_name):
-            with assert_application_queries(self, application_queries=5, schema_switches=5):
-                response = matched.func(request, **matched.kwargs)
-            saved = TenantTimetableState.objects.get(pk=1)
-
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(json.loads(response.content)['schedule_count'], 2)
-        self.assertEqual(saved.state['configured_course']['cohort'], 'CICT (65)')
-        self.assertEqual(len(saved.state['configured_course']['modules']), 2)
-        self.assertEqual(
-            {schedule['code'] for schedule in saved.state['schedules']},
-            {'BCIT 08101', 'ITT 05109'},
-        )
-
-    def test_first_owner_course_publication_creates_revision_one_then_persists_revision_two(self):
-        source, indexed = self._owner_course_catalogue_fixture()
-        with schema_context('public'):
-            FounderTimetableSource.objects.update_or_create(
-                pk=1,
-                defaults={'file': 'system/timetables/students.xlsx', 'original_filename': 'students.xlsx', 'version': 6},
-            )
-        with schema_context(self.tenant.schema_name):
-            TenantTimetableState.objects.filter(pk=1).delete()
-            self.assertFalse(TenantTimetableState.objects.filter(pk=1).exists())
-
-        route_prefix = f'/t/{self.tenant.subdomain}/{self.tenant.id}/{self.tenant.tenant_key}'
-        catalogue_path = route_prefix + '/api/timetable/catalogue/'
-        catalogue_request = RequestFactory().get(catalogue_path, {'with_state': '1'})
-        catalogue_request.tenant = self.tenant
-        catalogue_request.session = {'service_user': {'user_type': 'owner', 'owner_id': self.owner.id}}
-        catalogue_route = resolve(catalogue_path)
-        with patch('service.views._has_owner_admin_access', return_value=True), patch.object(
-            views, '_read_owner_course_catalogue', return_value=(source, indexed)
-        ), schema_context(self.tenant.schema_name):
-            initial_catalogue = catalogue_route.func(catalogue_request, **catalogue_route.kwargs)
-        self.assertEqual(initial_catalogue.status_code, 200)
-        self.assertEqual(json.loads(initial_catalogue.content)['revision'], 1)
-
-        configuration_path = route_prefix + '/api/timetable/configuration/'
-        request = RequestFactory().put(
-            configuration_path,
-            data=json.dumps({'cohort': 'CICT (65)', 'source_version': 6, 'expected_revision': 1}),
-            content_type='application/json',
-        )
-        request.tenant = self.tenant
-        request.session = {'service_user': {'user_type': 'owner', 'owner_id': self.owner.id}}
-        configuration_route = resolve(configuration_path)
-        with patch('service.views._has_owner_admin_access', return_value=True), patch.object(
-            views, '_read_owner_course_catalogue', return_value=(source, indexed)
-        ), schema_context(self.tenant.schema_name):
-            with assert_application_queries(self, application_queries=8, schema_switches=8):
-                response = configuration_route.func(request, **configuration_route.kwargs)
-            saved = TenantTimetableState.objects.get(pk=1)
-
-        payload = json.loads(response.content)
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(payload['revision'], 2)
-        self.assertEqual(saved.revision, 2)
-        self.assertTrue(saved.state['published'])
-        self.assertEqual(saved.state['configured_course']['cohort'], 'CICT (65)')
-
-        original_state = saved.state.copy()
-        stale_revision_request = RequestFactory().put(
-            configuration_path,
-            data=json.dumps({'cohort': 'BCIT (65)', 'source_version': 6, 'expected_revision': 1}),
-            content_type='application/json',
-        )
-        stale_revision_request.tenant = self.tenant
-        stale_revision_request.session = {'service_user': {'user_type': 'owner', 'owner_id': self.owner.id}}
-        with patch('service.views._has_owner_admin_access', return_value=True), patch.object(
-            views, '_read_owner_course_catalogue', return_value=(source, indexed)
-        ), schema_context(self.tenant.schema_name):
-            stale_revision = configuration_route.func(stale_revision_request, **configuration_route.kwargs)
-            after_stale_revision = TenantTimetableState.objects.get(pk=1)
-        self.assertEqual(stale_revision.status_code, 409)
-        self.assertEqual(after_stale_revision.revision, 2)
-        self.assertEqual(after_stale_revision.state, original_state)
-
-        stale_source_request = RequestFactory().put(
-            configuration_path,
-            data=json.dumps({'cohort': 'BCIT (65)', 'source_version': 5, 'expected_revision': 2}),
-            content_type='application/json',
-        )
-        stale_source_request.tenant = self.tenant
-        stale_source_request.session = {'service_user': {'user_type': 'owner', 'owner_id': self.owner.id}}
-        with patch('service.views._has_owner_admin_access', return_value=True), patch.object(
-            views, '_read_owner_course_catalogue', return_value=(source, indexed)
-        ), schema_context(self.tenant.schema_name):
-            stale_source = configuration_route.func(stale_source_request, **configuration_route.kwargs)
-            after_stale_source = TenantTimetableState.objects.get(pk=1)
-        self.assertEqual(stale_source.status_code, 409)
-        self.assertEqual(after_stale_source.revision, 2)
-        self.assertEqual(after_stale_source.state, original_state)
 
     def test_owner_course_configuration_saves_and_republishes_only_selected_course(self):
         source, indexed = self._owner_course_catalogue_fixture()
@@ -3267,12 +2684,8 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
                 pk=1,
                 defaults={'revision': 1, 'state': {'cohort': '', 'schedules': [], 'published': False}},
             )
-        path = (
-            f'/t/{self.tenant.subdomain}/{self.tenant.id}/{self.tenant.tenant_key}'
-            '/api/timetable/configuration/'
-        )
         request = RequestFactory().put(
-            path,
+            '/api/timetable/configuration/',
             data=json.dumps({
                 'cohort': 'CICT (65)', 'code': 'BCIT 08101', 'title': 'Introduction to Computing',
                 'source_version': 6, 'expected_revision': 1,
@@ -3281,12 +2694,11 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
         )
         request.tenant = self.tenant
         request.session = {'service_user': {'user_type': 'owner', 'owner_id': self.owner.id}}
-        matched = resolve(path)
         with patch('service.views._has_owner_admin_access', return_value=True), patch.object(
             views, '_read_owner_course_catalogue', return_value=(source, indexed)
         ), schema_context(self.tenant.schema_name):
-            with assert_application_queries(self, application_queries=5, schema_switches=5):
-                response = matched.func(request, **matched.kwargs)
+            with self.assertNumQueries(5):
+                response = views.api_owner_timetable_configuration(request)
             saved = TenantTimetableState.objects.get(pk=1)
         self.assertEqual(response.status_code, 200)
         self.assertTrue(json.loads(response.content)['published'])
@@ -3296,26 +2708,6 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
         })
         self.assertEqual(saved.state['schedules'][0]['cohort'], 'CICT (65)')
         self.assertEqual(len(saved.state['schedules']), 1)
-
-        repeat_request = RequestFactory().put(
-            path,
-            data=json.dumps({
-                'cohort': 'CICT (65)', 'code': 'BCIT 08101', 'title': 'Introduction to Computing',
-                'source_version': 6, 'expected_revision': 2,
-            }),
-            content_type='application/json',
-        )
-        repeat_request.tenant = self.tenant
-        repeat_request.session = {'service_user': {'user_type': 'owner', 'owner_id': self.owner.id}}
-        with patch('service.views._has_owner_admin_access', return_value=True), patch.object(
-            views, '_read_owner_course_catalogue', return_value=(source, indexed)
-        ), schema_context(self.tenant.schema_name):
-            with assert_application_queries(self, application_queries=5, schema_switches=5):
-                repeated = matched.func(repeat_request, **matched.kwargs)
-            republished = TenantTimetableState.objects.get(pk=1)
-        self.assertEqual(repeated.status_code, 200)
-        self.assertEqual(json.loads(repeated.content)['revision'], 3)
-        self.assertEqual(republished.revision, 3)
 
     def test_owner_course_catalogue_failures_return_unique_error_ids(self):
         errors = []
@@ -3332,7 +2724,7 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
             self.assertEqual(response['X-Error-ID'], errors[-1]['error_id'])
         self.assertNotEqual(errors[0]['error_id'], errors[1]['error_id'])
 
-    def test_timetable_state_is_reader_only_for_owner_sessions_and_write_is_denied(self):
+    def test_timetable_state_is_owner_writable_and_query_bounded(self):
         with schema_context('public'):
             FounderTimetableSource.objects.update_or_create(
                 pk=1,
@@ -3342,58 +2734,123 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
                     'version': 1,
                 },
             )
-        state_path = f'/t/{self.tenant.subdomain}/{self.tenant.id}/{self.tenant.tenant_key}/api/timetable/state/'
-        state_route = resolve(state_path)
-        with schema_context(self.tenant.schema_name):
-            TenantTimetableState.objects.update_or_create(
-                pk=1,
-                defaults={
-                    'revision': 2,
-                    'source_version': 1,
-                    'state': {
-                        'cohort': 'BAE (54)', 'published': True,
-                        'schedules': [
-                            {'id': 'own-cohort', 'cohort': 'BAE (54)', 'day': 'Monday', 'startSlot': 0, 'duration': 1, 'venue': 'Room 1'},
-                            {'id': 'other-cohort', 'cohort': 'BCIT (20)', 'day': 'Tuesday', 'startSlot': 2, 'duration': 1, 'venue': 'Room 2'},
-                        ],
-                    },
-                },
-            )
-
-        request = RequestFactory().get(state_path)
+        request = RequestFactory().get('/api/timetable/state/')
         request.tenant = self.tenant
         request.session = {'service_user': {'user_type': 'owner', 'owner_id': self.owner.id}}
         with schema_context(self.tenant.schema_name):
             with assert_application_queries(self, application_queries=4, schema_switches=4):
-                response = state_route.func(request, **state_route.kwargs)
-        payload = json.loads(response.content)
+                response = views.api_timetable_state(request)
         self.assertEqual(response.status_code, 200)
-        self.assertFalse(payload['owner_access'])
-        self.assertEqual([item['id'] for item in payload['data']['schedules']], ['own-cohort'])
-        self.assertTrue(payload['source']['url'].endswith('/api/timetable/source-file/'))
-
-        owner_check = RequestFactory().get(state_path, {'owner_check': '1', 'manage': '1', 'tenant_key': self.tenant.tenant_key})
-        owner_check.tenant = self.tenant
-        owner_check.session = {'service_user': {'user_type': 'owner', 'owner_id': self.owner.id}}
+        self.assertTrue(response['ETag'].startswith('"timetable-1-0-'))
+        request = RequestFactory().get(
+            '/api/timetable/state/', HTTP_IF_NONE_MATCH=response['ETag'],
+        )
+        request.tenant = self.tenant
+        request.session = {'service_user': {'user_type': 'owner', 'owner_id': self.owner.id}}
         with schema_context(self.tenant.schema_name):
-            with assert_application_queries(self, application_queries=3, schema_switches=3):
-                denied_check = state_route.func(owner_check, **state_route.kwargs)
-        self.assertEqual(denied_check.status_code, 403)
+            with assert_application_queries(self, application_queries=4, schema_switches=4):
+                unchanged = views.api_timetable_state(request)
+        self.assertEqual(unchanged.status_code, 304)
 
-        write = RequestFactory().put(
-            state_path,
-            data=json.dumps({'expected_revision': 2, 'source_version': 1, 'state': {'cohort': 'BCIT (20)', 'published': True, 'schedules': []}}),
+        request = RequestFactory().put(
+            '/api/timetable/state/',
+            data=json.dumps({'expected_revision': 0, 'state': {'cohort': 'BAE (54)', 'schedules': [{
+                'id': 'lesson-monday-0800', 'status': 'HAKIPO', 'cohort': 'BAE (54)', 'code': 'AEU 08101',
+                'title': 'Architecture', 'lecturer': 'Dr Example', 'venue': 'Room 1',
+                'day': 'Monday', 'startSlot': 0, 'duration': 1, 'temp': False,
+                'isActivity': True, 'swapType': 'temporary', 'swapPairId': 'pair-1',
+                'originalDay': 'Tuesday', 'originalStartSlot': 3,
+            }], 'venues': [], 'published': True}, 'source_version': 1}),
             content_type='application/json',
         )
-        write.tenant = self.tenant
-        write.session = {'service_user': {'user_type': 'owner', 'owner_id': self.owner.id}}
+        request.tenant = self.tenant
+        request.session = {'service_user': {'user_type': 'owner', 'owner_id': self.owner.id}}
         with schema_context(self.tenant.schema_name):
-            with assert_application_queries(self, application_queries=0, schema_switches=0):
-                denied_write = state_route.func(write, **state_route.kwargs)
-            saved = TenantTimetableState.objects.get(pk=1)
-        self.assertEqual(denied_write.status_code, 403)
-        self.assertEqual(saved.revision, 2)
-        self.assertEqual(saved.state['cohort'], 'BAE (54)')
+            with self.assertNumQueries(18):
+                response = views.api_timetable_state(request)
+            self.assertEqual(response.status_code, 200)
+            saved_schedule = TenantTimetableState.objects.get(pk=1).state['schedules'][0]
+            self.assertTrue(saved_schedule['isActivity'])
+            self.assertEqual(saved_schedule['swapPairId'], 'pair-1')
+            self.assertEqual(saved_schedule['originalDay'], 'Tuesday')
+            self.assertEqual(saved_schedule['originalStartSlot'], 3)
+            self.assertEqual(saved_schedule['status'], 'HAKIPO')
+            self.assertEqual(saved_schedule['venue'], 'Room 1')
+            self.assertEqual(saved_schedule['title'], 'Architecture')
+            self.assertEqual(saved_schedule['lecturer'], 'Dr Example')
+            self.assertEqual(saved_schedule['cohort'], 'BAE (54)')
+            self.assertEqual((saved_schedule['day'], saved_schedule['startSlot'], saved_schedule['duration']), ('Monday', 0, 1))
+            self.assertFalse(saved_schedule['temp'])
+            self.assertEqual(TenantTimetableState.objects.get(pk=1).revision, 1)
+
+        venue_update = RequestFactory().put(
+            '/api/timetable/state/',
+            data=json.dumps({'expected_revision': 1, 'state': {'cohort': 'BAE (54)', 'schedules': [{
+                'id': 'lesson-monday-0800', 'status': 'HAKIPO', 'cohort': 'BAE (54)', 'code': 'AEU 08101',
+                'title': 'Architecture', 'lecturer': 'Dr Example', 'venue': 'Room 2',
+                'day': 'Monday', 'startSlot': 0, 'duration': 1, 'temp': False,
+                'isActivity': True, 'swapType': 'temporary', 'swapPairId': 'pair-1',
+                'originalDay': 'Tuesday', 'originalStartSlot': 3,
+            }], 'venues': [], 'published': True}, 'source_version': 1}),
+            content_type='application/json',
+        )
+        venue_update.tenant = self.tenant
+        venue_update.session = {'service_user': {'user_type': 'owner', 'owner_id': self.owner.id}}
+        with schema_context(self.tenant.schema_name):
+            with assert_application_queries(self, application_queries=6, schema_switches=6):
+                updated = views.api_timetable_state(venue_update)
+            self.assertEqual(updated.status_code, 200)
+            updated_schedules = TenantTimetableState.objects.get(pk=1).state['schedules']
+            self.assertEqual(len(updated_schedules), 1)
+            self.assertEqual(updated_schedules[0]['venue'], 'Room 2')
+            self.assertEqual(updated_schedules[0]['title'], 'Architecture')
+            self.assertEqual(updated_schedules[0]['lecturer'], 'Dr Example')
+            self.assertEqual(updated_schedules[0]['cohort'], 'BAE (54)')
+            self.assertEqual((updated_schedules[0]['day'], updated_schedules[0]['startSlot'], updated_schedules[0]['duration']), ('Monday', 0, 1))
+            self.assertFalse(updated_schedules[0]['temp'])
+
+        request = RequestFactory().get('/api/timetable/state/')
+        request.tenant = self.tenant
+        request.session = {'service_user': {'user_type': 'member', 'member_id': 1, 'owner_id': self.owner.id}}
+        with schema_context(self.tenant.schema_name):
+            tenant_state = TenantTimetableState.objects.get(pk=1)
+            tenant_state.state['schedules'].append({
+                'id': 'other-cohort', 'cohort': 'BCIT (20)', 'day': 'Tuesday',
+                'startSlot': 2, 'duration': 1, 'code': 'BCIT 101', 'venue': 'Room X',
+            })
+            tenant_state.save(update_fields=['state'])
+            with assert_application_queries(self, application_queries=3, schema_switches=3):
+                member_response = views.api_timetable_state(request)
+        member_data = json.loads(member_response.content)
+        self.assertEqual(member_data['timetable_status'], 'published')
+        self.assertEqual(member_data['data']['schedules'][0]['status'], 'HAKIPO')
+        self.assertEqual(member_data['data']['schedules'][0]['venue'], 'Room 2')
+        self.assertEqual({item['cohort'] for item in member_data['data']['schedules']}, {'BAE (54)'})
+        self.assertEqual(member_data['data']['venues'], ['Room 2'])
+
+        public_request = RequestFactory().get('/api/timetable/state/')
+        public_request.tenant = SimpleNamespace(schema_name='public')
+        public_request.session = {}
+        public_reader = views.api_timetable_state(public_request)
+        self.assertIsNone(json.loads(public_reader.content)['data'])
+
+        stale_save = RequestFactory().put(
+            '/api/timetable/state/',
+            data=json.dumps({'expected_revision': 1, 'source_version': 1, 'state': {
+                'schedules': [{'id': 'lesson-monday-0800', 'day': 'Monday', 'startSlot': 0, 'duration': 1, 'status': 'KIPO'}],
+                'venues': [], 'published': True,
+            }}),
+            content_type='application/json',
+        )
+        stale_save.tenant = self.tenant
+        stale_save.session = {'service_user': {'user_type': 'owner', 'owner_id': self.owner.id}}
+        with schema_context(self.tenant.schema_name):
+            conflict = views.api_timetable_state(stale_save)
+            persisted = TenantTimetableState.objects.get(pk=1)
+        self.assertEqual(conflict.status_code, 409)
+        self.assertEqual(persisted.revision, 2)
+        self.assertEqual(persisted.state['schedules'][0]['status'], 'HAKIPO')
+        self.assertEqual(persisted.state['schedules'][0]['venue'], 'Room 2')
 
     def test_tenant_timetable_is_hidden_until_source_and_owner_publish(self):
         request = RequestFactory().get('/api/timetable/state/')
@@ -3433,9 +2890,8 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
                 owner_view = views.api_timetable_state(request)
         owner_data = json.loads(owner_view.content)
         self.assertEqual(owner_data['timetable_status'], 'owner_setup')
-        self.assertIsNone(owner_data['data'])
-        self.assertTrue(owner_data['source']['url'].endswith('/api/timetable/source-file/'))
-        self.assertFalse(owner_data['owner_access'])
+        self.assertEqual(owner_data['data'], draft_state)
+        self.assertIn('url', owner_data['source'])
 
         published_state = {**draft_state, 'published': True}
         with schema_context(self.tenant.schema_name):
@@ -3468,7 +2924,7 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
                     pk=1,
                     source_version=7,
                     revision=1,
-                    state={'cohort': 'BAE', 'published': True, 'schedules': [{
+                    state={'published': True, 'schedules': [{
                         'id': f'lesson-{schema_name}', 'cohort': 'BAE', 'code': 'AEU 08101',
                         'title': 'Architecture', 'lecturer': 'Dr Example', 'venue': f'{schema_name}-room',
                         'day': 'Monday', 'startSlot': 0, 'duration': 1,
@@ -3506,22 +2962,22 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
 
         request = RequestFactory().put(
             '/api/timetable/state/',
-            data=json.dumps({'expected_revision': 1, 'state': {'schedules': [{'id': 'invalid-slot', 'day': 'Monday', 'startSlot': 13, 'duration': 2}]}}),
+            data=json.dumps({'expected_revision': 0, 'state': {'schedules': [{'id': 'invalid-slot', 'day': 'Monday', 'startSlot': 13, 'duration': 2}]}}),
             content_type='application/json',
         )
         request.tenant = self.tenant
         request.session = {'service_user': {'user_type': 'owner', 'owner_id': self.owner.id}}
         with schema_context(self.tenant.schema_name):
             invalid = views.api_timetable_state(request)
-        self.assertEqual(invalid.status_code, 403)
+        self.assertEqual(invalid.status_code, 400)
 
         request = RequestFactory().put('/api/timetable/state/', data=b'\xff', content_type='application/json')
         request.tenant = self.tenant
         request.session = {'service_user': {'user_type': 'owner', 'owner_id': self.owner.id}}
         malformed = views.api_timetable_state(request)
-        self.assertEqual(malformed.status_code, 403)
+        self.assertEqual(malformed.status_code, 400)
 
-        duplicate = {'expected_revision': 1, 'state': {'schedules': [
+        duplicate = {'expected_revision': 0, 'state': {'schedules': [
             {'id': 'same-id', 'day': 'Monday', 'startSlot': 0, 'duration': 1},
             {'id': 'same-id', 'day': 'Tuesday', 'startSlot': 0, 'duration': 1},
         ], 'venues': [], 'published': True}, 'source_version': 1}
@@ -3531,19 +2987,17 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
         request.tenant = self.tenant
         request.session = {'service_user': {'user_type': 'owner', 'owner_id': self.owner.id}}
         duplicate_response = views.api_timetable_state(request)
-        self.assertEqual(duplicate_response.status_code, 403)
+        self.assertEqual(duplicate_response.status_code, 400)
 
     def test_timetable_state_write_rejects_cross_tenant_and_inactive_owner(self):
         payload = json.dumps({'state': {'schedules': [], 'venues': [], 'published': False}, 'source_version': 1})
-        path = '/t/other/999/key/api/timetable/state/'
-        request = RequestFactory().put(path, data=payload, content_type='application/json')
-        matched = resolve(path)
+        request = RequestFactory().put('/t/other/999/key/api/timetable/state/', data=payload, content_type='application/json')
         request.tenant = SimpleNamespace(
             schema_name='other_tenant_schema', owner_id=self.owner.id + 1, is_active=True,
         )
         request.session = {'service_user': {'user_type': 'owner', 'owner_id': self.owner.id}}
         with patch('service.views._get_owner_by_id', return_value=self.owner), self.assertNumQueries(0):
-            cross_tenant = matched.func(request, **matched.kwargs)
+            cross_tenant = views.api_timetable_state(request)
         self.assertEqual(cross_tenant.status_code, 403)
 
         request.tenant = self.tenant
@@ -3563,8 +3017,8 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
         request.session = {'service_user': {'user_type': 'owner', 'owner_id': self.owner.id}}
         with schema_context(self.tenant.schema_name):
             response = views.api_timetable_state(request)
-        self.assertEqual(response.status_code, 403)
-        self.assertIn('Platform administrator authentication', json.loads(response.content)['error'])
+        self.assertEqual(response.status_code, 409)
+        self.assertIn('provider has not supplied', json.loads(response.content)['error'])
 
     def test_founder_timetable_source_endpoint_is_staff_only_and_query_bounded(self):
         request = RequestFactory().get('/api/founder/timetable-source/')

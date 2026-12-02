@@ -9,7 +9,6 @@ window.UniCotTimetable = (() => {
       const EXAM_PDF_BASE = "{% if tenant_base_path %}{{ tenant_base_path }}{% endif %}/api/timetable/exam-pdf/";
       let sourceVersion = 0;
       let stateRevision = 0;
-      let documentTitleBeforeTimetablePrint = null;
       let saveTimer = null;
       let tenantSaveQueue = Promise.resolve();
       const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
@@ -682,12 +681,7 @@ window.UniCotTimetable = (() => {
         const institutionSubtitle = document.getElementById('institutionSubtitle');
         if (institutionSubtitle) institutionSubtitle.textContent = formatInstitutionSubtitle(state.institutionTitle);
         const printTitle = document.getElementById('printInstitutionTitle');
-        if (printTitle) printTitle.textContent = `${formatInstitutionSubtitle(state.institutionTitle)} — ${state.cohort} Academic Timetable`;
-        const selectedCourseFooter = document.getElementById('selectedCourseFooter');
-        if (selectedCourseFooter) {
-          const selectedCourseName = String(state.cohort || '').replace(/\s*\(\d+\)\s*$/, '').trim();
-          selectedCourseFooter.textContent = selectedCourseName || selectedCourseFooter.dataset.defaultCourse;
-        }
+        if (printTitle) printTitle.textContent = `${formatInstitutionSubtitle(state.institutionTitle)} — Academic Timetable`;
         document.getElementById('cohortHeading').textContent = `${state.cohort} • ${state.week}`;
         document.getElementById('drawerCohortLabel').textContent = state.cohort;
                 const isNarrow = window.innerWidth < 900;
@@ -1716,15 +1710,9 @@ window.UniCotTimetable = (() => {
         const examType = button.dataset.examDownload;
         const source = state.examSources[examType];
         if (!source || !source.has_file) return;
-        const label = ({ test1: 'Test 1', test2: 'Test 2', ue: 'UE', supplementary: 'Supplementary' })[examType] || 'Examination';
-        const downloadStatus = document.getElementById('examDownloadStatus');
+        const label = ({ test1: 'Test 1', test2: 'Test 2', ue: 'UE' })[examType] || 'Examination';
         button.disabled = true;
-        button.setAttribute('aria-busy', 'true');
         button.firstChild.textContent = 'Preparing… ';
-        if (downloadStatus) {
-          downloadStatus.hidden = false;
-          downloadStatus.textContent = `Preparing the ${label} PDF for ${state.cohort}…`;
-        }
         try {
           const response = await fetch(`${EXAM_PDF_BASE}${encodeURIComponent(examType)}/`, {
             method: 'GET', credentials: 'same-origin', cache: 'no-store',
@@ -1732,16 +1720,9 @@ window.UniCotTimetable = (() => {
           const contentType = (response.headers.get('Content-Type') || '').toLowerCase();
           if (!response.ok) {
             const errorPayload = contentType.includes('json') ? await response.json().catch(() => ({})) : {};
-            const error = new Error(errorPayload.error || `The ${label} timetable could not be downloaded (${response.status}).`);
-            error.errorId = errorPayload.error_id || response.headers.get('X-Error-ID');
-            error.errorCode = errorPayload.error_code;
-            throw error;
+            throw new Error(errorPayload.error || `The ${label} timetable could not be downloaded (${response.status}).`);
           }
-          if (!contentType.includes('application/pdf')) {
-            const error = new Error('The server did not return a PDF file.');
-            error.errorId = response.headers.get('X-Error-ID');
-            throw error;
-          }
+          if (!contentType.includes('application/pdf')) throw new Error('The server did not return a PDF file.');
           const blob = await response.blob();
           const signature = new Uint8Array(await blob.slice(0, 5).arrayBuffer());
           if (String.fromCharCode(...signature) !== '%PDF-') throw new Error('The downloaded file is not a valid PDF.');
@@ -1761,15 +1742,10 @@ window.UniCotTimetable = (() => {
           }
           renderExamDownloadButtons();
           showToast(`${label} examination timetable downloaded.`);
-          if (downloadStatus) downloadStatus.textContent = `${label} timetable for ${state.cohort} downloaded successfully.`;
         } catch (error) {
-          const errorId = error.errorId || `UNI-EXAM-CLIENT-${window.crypto?.randomUUID?.() || Date.now().toString(36)}`;
-          const errorMessage = `${error.message || 'The examination timetable could not be downloaded.'}${error.errorCode ? ` (${error.errorCode})` : ''} Error ID: ${errorId}`;
-          showToast(errorMessage, 'error');
-          if (downloadStatus) downloadStatus.textContent = errorMessage;
+          showToast(error.message || 'The examination timetable could not be downloaded.', 'error');
         } finally {
           button.disabled = false;
-          button.removeAttribute('aria-busy');
           button.firstChild.textContent = label + ' ';
         }
       }
@@ -1972,18 +1948,10 @@ window.UniCotTimetable = (() => {
         });
         const printTimetableBtn = document.getElementById('printTimetableBtn');
         if (printTimetableBtn) printTimetableBtn.addEventListener('click', () => {
-          documentTitleBeforeTimetablePrint = document.title;
-          document.title = `${String(state.cohort || 'Timetable').replace(/\s*\(\d+\)\s*$/, '').replace(/[^\w ()-]+/g, '').trim()} Academic Timetable`;
           document.body.classList.add('timetable-print-active');
           window.print();
         });
-        window.addEventListener('afterprint', () => {
-          document.body.classList.remove('timetable-print-active');
-          if (documentTitleBeforeTimetablePrint !== null) {
-            document.title = documentTitleBeforeTimetablePrint;
-            documentTitleBeforeTimetablePrint = null;
-          }
-        });
+        window.addEventListener('afterprint', () => document.body.classList.remove('timetable-print-active'));
         document.querySelectorAll('[data-exam-download]').forEach(button => {
           button.addEventListener('click', () => downloadExamTimetable(button));
         });

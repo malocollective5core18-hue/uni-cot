@@ -44,7 +44,7 @@ from .models import (
     UserGroup,
     UserGroupMember,
 )
-from .permissions import is_platform_admin_request, is_public_founder_staff_request
+from .permissions import is_public_founder_staff_request
 from .student_workbooks import StudentWorkbookError, prepare_student_workbook
 from customers.models import (
     CRTenant,
@@ -683,7 +683,8 @@ def timetable(request, *args, **kwargs):
     demo_mode = is_public_system and request.GET.get('demo') == '1'
     can_manage = False
     if is_real_tenant:
-        can_manage = is_platform_admin_request(request)
+        from service.views import _has_owner_admin_access
+        can_manage = _has_owner_admin_access(request, tenant)
     elif demo_mode:
         can_manage = is_public_founder_staff_request(request)
     owner_setup_mode = bool(can_manage and is_real_tenant and _tenant_timetable_requires_setup(tenant))
@@ -741,9 +742,6 @@ def _founder_timetable_source_payload():
 
 
 def _timetable_client_request_id(request):
-    recorded = str(getattr(request, '_timetable_client_request_id', '') or '').strip()
-    if _TIMETABLE_CATALOGUE_CLIENT_ID_RE.fullmatch(recorded):
-        return recorded
     supplied = str(request.headers.get('X-Client-Request-ID', '') or '').strip()
     if _TIMETABLE_CATALOGUE_CLIENT_ID_RE.fullmatch(supplied):
         return supplied
@@ -752,7 +750,7 @@ def _timetable_client_request_id(request):
 
 def _timetable_diagnostic_response(request, operation, error_code, message, status, exception=None, source_version=None):
     created = timezone.now()
-    error_id = getattr(request, '_timetable_error_id', None) or f"UNI-TT-{created:%Y%m%d}-{uuid.uuid4().hex.upper()}"
+    error_id = f"UNI-TT-{created:%Y%m%d}-{uuid.uuid4().hex.upper()}"
     client_request_id = _timetable_client_request_id(request)
     if source_version is None and exception is not None:
         source_version = getattr(exception, 'source_version', None)
@@ -774,7 +772,7 @@ def _timetable_diagnostic_response(request, operation, error_code, message, stat
         'source_version': source_version,
         'client_request_id': client_request_id,
         'timestamp': created.isoformat(),
-        'exception_type': type(exception).__name__ if exception else getattr(request, '_timetable_exception_type', None),
+        'exception_type': type(exception).__name__ if exception else None,
     }
     logger_method = logger.error if exception else logger.warning
     logger_method(
@@ -926,39 +924,9 @@ def _normalized_timetable_identity(value):
     return re.sub(r'\s+', ' ', str(value or '')).strip().casefold()
 
 
-def _timetable_route_matches_request(request, tenant_slug, tenant_id, tenant_key):
-    """Validate tenant URL identity against middleware's resolved tenant."""
-    has_tenant_route_parameters = any(
-        value is not None for value in (tenant_slug, tenant_id, tenant_key)
-    )
-    if not has_tenant_route_parameters:
-        return True
-    tenant = getattr(request, 'tenant', None)
-    return bool(
-        tenant
-        and getattr(tenant, 'schema_name', None) not in {None, '', 'public'}
-        and str(tenant_slug or '') == str(getattr(tenant, 'subdomain', ''))
-        and str(tenant_id or '') == str(getattr(tenant, 'id', ''))
-        and str(tenant_key or '') == str(getattr(tenant, 'tenant_key', ''))
-    )
-
-
 @require_http_methods(['GET'])
-def api_owner_timetable_catalogue(
-    request,
-    tenant_slug=None,
-    tenant_id=None,
-    tenant_key=None,
-):
+def api_owner_timetable_catalogue(request):
     try:
-        if not _timetable_route_matches_request(request, tenant_slug, tenant_id, tenant_key):
-            return _timetable_diagnostic_response(
-                request,
-                'course_catalogue',
-                'CATALOGUE_TENANT_MISMATCH',
-                'The requested tenant identity does not match the active tenant.',
-                404,
-            )
         return _api_owner_timetable_catalogue(request)
     except ProgrammingError as error:
         return _timetable_diagnostic_response(
@@ -1058,35 +1026,6 @@ def _api_owner_timetable_catalogue(request):
             matching.append(item)
     matching.sort(key=lambda item: (item['cohort'].casefold(), item['code'].casefold(), item['title'].casefold()))
 
-    matching_cohorts = {_normalized_timetable_identity(item['cohort']) for item in matching}
-    cohort_suggestions = []
-    all_courses = indexed.get('courses', [])
-    for cohort_key in sorted(matching_cohorts):
-        cohort_courses = [
-            item for item in all_courses
-            if _normalized_timetable_identity(item.get('cohort')) == cohort_key
-        ]
-        cohort_courses.sort(key=lambda item: (item['code'].casefold(), item['title'].casefold()))
-        if not cohort_courses:
-            continue
-        module_rows = []
-        total_entries = 0
-        for item in cohort_courses:
-            availability = item.get('availability', [])
-            total_entries += len(availability)
-            module_rows.append({
-                'code': item['code'],
-                'title': item['title'],
-                'availability_count': len(availability),
-                'availability': availability[:4],
-            })
-        cohort_suggestions.append({
-            'cohort': cohort_courses[0]['cohort'],
-            'modules': module_rows,
-            'module_count': len(module_rows),
-            'availability_count': total_entries,
-        })
-
     include_state = not query or request.GET.get('with_state') == '1'
     configuration_available = True if include_state else None
     configuration_error = None
@@ -1137,14 +1076,11 @@ def _api_owner_timetable_catalogue(request):
         'source_version': source['version'],
         'source_filename': source['filename'],
         'student_sheet_name': source['student_sheet_name'],
-        'revision': None if not include_state or not configuration_available else (state_row.revision if state_row else 1),
+        'revision': None if not include_state or not configuration_available else (state_row.revision if state_row else 0),
         'configured_course': selected,
         'configuration_available': configuration_available,
         'configuration_error': configuration_error,
         'total_matches': len(matching),
-        'total_cohorts': len(cohort_suggestions),
-        'cohort_suggestions_complete': True,
-        'cohort_suggestions': cohort_suggestions,
         'courses': [{
             'cohort': item['cohort'],
             'code': item['code'],
@@ -1162,13 +1098,8 @@ def _api_owner_timetable_catalogue(request):
 
 
 @require_http_methods(['PUT'])
-def api_owner_timetable_configuration(request, tenant_slug=None, tenant_id=None, tenant_key=None):
-    """Save and publish a validated cohort timetable, preserving legacy module requests."""
-    if not _timetable_route_matches_request(request, tenant_slug, tenant_id, tenant_key):
-        return _timetable_diagnostic_response(
-            request, 'save_and_publish', 'CONFIGURATION_TENANT_MISMATCH',
-            'The requested tenant identity does not match the active tenant.', 404,
-        )
+def api_owner_timetable_configuration(request):
+    """Save and publish one validated course/cohort timetable to this tenant."""
     tenant = getattr(request, 'tenant', None)
     from service.views import _has_owner_admin_access
     if not tenant or getattr(tenant, 'schema_name', None) in {None, '', 'public'} or not _has_owner_admin_access(request, tenant):
@@ -1188,12 +1119,11 @@ def api_owner_timetable_configuration(request, tenant_slug=None, tenant_id=None,
         cohort = str(body.get('cohort') or '').strip()
         code = str(body.get('code') or '').strip()
         title = str(body.get('title') or '').strip()
-        cohort_only_selection = not code and not title
         if isinstance(body.get('source_version'), bool) or isinstance(body.get('expected_revision'), bool):
             raise ValueError('Boolean values are not valid revisions.')
         source_version = int(body.get('source_version'))
         expected_revision = int(body.get('expected_revision'))
-        if (not cohort or bool(code) != bool(title) or source_version < 1 or expected_revision < 0):
+        if not cohort or not code or not title or source_version < 1 or expected_revision < 0:
             raise ValueError('Required course identity or revision is invalid.')
     except (json.JSONDecodeError, UnicodeDecodeError, TypeError, ValueError) as error:
         return _timetable_diagnostic_response(
@@ -1222,20 +1152,11 @@ def api_owner_timetable_configuration(request, tenant_slug=None, tenant_id=None,
             409, source_version=source['version'],
         )
 
-    if cohort_only_selection:
-        selected_courses = [
-            item for item in indexed.get('courses', [])
-            if _normalized_timetable_identity(item.get('cohort')) == _normalized_timetable_identity(cohort)
-            and item.get('schedules')
-        ]
-        wanted = (_normalized_timetable_identity(cohort),)
-    else:
-        wanted = tuple(_normalized_timetable_identity(value) for value in (cohort, code, title))
-        selected = next((item for item in indexed.get('courses', []) if tuple(
-            _normalized_timetable_identity(item.get(key)) for key in ('cohort', 'code', 'title')
-        ) == wanted), None)
-        selected_courses = [selected] if selected and selected.get('schedules') else []
-    if not selected_courses:
+    wanted = tuple(_normalized_timetable_identity(value) for value in (cohort, code, title))
+    selected = next((item for item in indexed.get('courses', []) if tuple(
+        _normalized_timetable_identity(item.get(key)) for key in ('cohort', 'code', 'title')
+    ) == wanted), None)
+    if not selected or not selected.get('schedules'):
         return _timetable_diagnostic_response(
             request, 'save_and_publish', 'COURSE_NOT_IN_SOURCE',
             'That course is no longer present in the student timetable. Refresh the catalogue. Your previous configuration is unchanged.',
@@ -1253,7 +1174,7 @@ def api_owner_timetable_configuration(request, tenant_slug=None, tenant_id=None,
                     409, source_version=locked_source,
                 )
             state_row, _created = TenantTimetableState.objects.select_for_update().get_or_create(
-                pk=1, defaults={'revision': 1},
+                pk=1, defaults={'revision': 0},
             )
             if state_row.revision != expected_revision:
                 return _timetable_diagnostic_response(
@@ -1272,15 +1193,10 @@ def api_owner_timetable_configuration(request, tenant_slug=None, tenant_id=None,
                     'code': existing[0].get('code', '') if existing and isinstance(existing[0], dict) else '',
                     'title': existing[0].get('title', '') if existing and isinstance(existing[0], dict) else '',
                 }
-            if cohort_only_selection:
-                same_course = (
-                    _normalized_timetable_identity(previous_selection.get('cohort')) == wanted[0]
-                )
-            else:
-                same_course = tuple(
-                    _normalized_timetable_identity(previous_selection.get(key))
-                    for key in ('cohort', 'code', 'title')
-                ) == wanted
+            same_course = tuple(
+                _normalized_timetable_identity(previous_selection.get(key))
+                for key in ('cohort', 'code', 'title')
+            ) == wanted
             prior_schedules = previous.get('schedules', []) if isinstance(previous.get('schedules'), list) else []
             previous_by_identity = {}
             if same_course and state_row.source_version == source_version:
@@ -1297,11 +1213,7 @@ def api_owner_timetable_configuration(request, tenant_slug=None, tenant_id=None,
                     previous_by_identity[identity] = item
 
             published_schedules = []
-            for schedule in (
-                schedule
-                for selected_item in selected_courses
-                for schedule in selected_item['schedules']
-            ):
+            for schedule in selected['schedules']:
                 identity = (
                     _normalized_timetable_identity(schedule.get('cohort')),
                     _normalized_timetable_identity(schedule.get('code')),
@@ -1327,21 +1239,15 @@ def api_owner_timetable_configuration(request, tenant_slug=None, tenant_id=None,
                 for item in published_schedules
                 if item.get('venue')
             })
-            configured_course = {
-                'cohort': selected_courses[0]['cohort'],
-                'code': selected_courses[0]['code'],
-                'title': selected_courses[0]['title'],
-            }
-            if cohort_only_selection:
-                configured_course['modules'] = [
-                    {'code': item['code'], 'title': item['title']}
-                    for item in selected_courses
-                ]
             new_state = {
                 'institutionTitle': str(indexed.get('institution_title') or '')[:255],
                 'sourceLabel': str(source['filename'] or 'Founder timetable')[:255],
-                'cohort': selected_courses[0]['cohort'][:100],
-                'configured_course': configured_course,
+                'cohort': selected['cohort'][:100],
+                'configured_course': {
+                    'cohort': selected['cohort'],
+                    'code': selected['code'],
+                    'title': selected['title'],
+                },
                 'schedules': published_schedules,
                 'venues': venues[:500],
                 'lastSundayReview': previous.get('lastSundayReview') if same_course else None,
@@ -1395,7 +1301,7 @@ def _validate_student_timetable_workbook(upload, selected_sheet_name):
 
 @require_http_methods(['GET', 'PUT'])
 def api_timetable_state(request, *args, **kwargs):
-    """Serve reader state and reserve the legacy timetable editor for platform staff."""
+    """Read the current tenant timetable; only its owner can save changes."""
     tenant = getattr(request, 'tenant', None)
     if request.method == 'GET':
         source_data = None
@@ -1432,13 +1338,15 @@ def api_timetable_state(request, *args, **kwargs):
         is_real_tenant = bool(tenant and getattr(tenant, 'schema_name', None) not in {None, '', 'public'})
         state_row = TenantTimetableState.objects.filter(pk=1).first() if is_real_tenant else None
         state_data = state_row.state if state_row and isinstance(state_row.state, dict) else None
-        # Owner sessions use the course catalogue publication API. Only Django
-        # authenticated platform staff can enter the legacy timetable manager.
-        owner_access = is_real_tenant and is_platform_admin_request(request)
+        if is_real_tenant:
+            from service.views import _has_owner_admin_access
+            owner_access = _has_owner_admin_access(request, tenant)
+        else:
+            owner_access = False
         if request.GET.get('owner_check') == '1' and is_real_tenant and not owner_access:
             return _timetable_diagnostic_response(
                 request, 'owner_timetable_access', 'OWNER_PERMISSION_DENIED',
-                'Platform administrator authentication is required for timetable management.',
+                'Your owner session could not be verified for this tenant. Sign in as the tenant owner and retry.',
                 403,
             )
         state_matches_source = bool(
@@ -1452,13 +1360,9 @@ def api_timetable_state(request, *args, **kwargs):
             and state_data['schedules']
         )
         response_source = source_data
-        tenant_owner_access = False
-        if is_real_tenant and not owner_access:
-            from service.views import _has_owner_admin_access
-            tenant_owner_access = _has_owner_admin_access(request, tenant)
         timetable_status = 'available'
         response_data = state_data
-        if (owner_access or tenant_owner_access) and source_data:
+        if owner_access and source_data:
             response_source = {
                 **source_data,
                 'url': f"{_tenant_base_path(request)}/api/timetable/source-file/",
@@ -1497,7 +1401,7 @@ def api_timetable_state(request, *args, **kwargs):
         response_data = {
             'success': True,
             'data': response_data,
-            'revision': state_row.revision if state_row else 1,
+            'revision': state_row.revision if state_row else 0,
             'source_version': source_data['version'] if source_data else 0,
             'source': response_source,
             'exam_sources': exam_sources,
@@ -1524,13 +1428,11 @@ def api_timetable_state(request, *args, **kwargs):
             response['X-Error-ID'] = source_lookup_diagnostic['error_id']
         return response
 
-    if not tenant or getattr(tenant, 'schema_name', None) in {None, '', 'public'}:
+    if not tenant or getattr(tenant, 'schema_name', None) == 'public':
         return JsonResponse({'success': False, 'error': 'A tenant workspace is required'}, status=400)
-    if not is_platform_admin_request(request):
-        return JsonResponse({
-            'success': False,
-            'error': 'Platform administrator authentication is required to edit the timetable.',
-        }, status=403)
+    from service.views import _has_owner_admin_access
+    if not _has_owner_admin_access(request, tenant):
+        return _tenant_owner_session_error(request)
     try:
         with schema_context('public'):
             current_source = _founder_timetable_source_payload()
@@ -1658,7 +1560,7 @@ def api_timetable_state(request, *args, **kwargs):
     with transaction.atomic():
         state_row, _created = TenantTimetableState.objects.select_for_update().get_or_create(
             pk=1,
-            defaults={'revision': 1},
+            defaults={'revision': 0},
         )
         if expected_revision is not None and state_row.revision != expected_revision:
             return JsonResponse({
@@ -2108,19 +2010,13 @@ def founder_saas_system_control(request, *args, **kwargs):
             source_rows = exam_sources_metadata()
             context['founder_exam_sources'] = [
                 {**source_rows[source_type], 'label': label}
-                for source_type, label in (
-                    ('test1', 'Test 1'), ('test2', 'Test 2'), ('ue', 'UE'),
-                    ('supplementary', 'Supplementary'),
-                )
+                for source_type, label in (('test1', 'Test 1'), ('test2', 'Test 2'), ('ue', 'UE'))
             ]
     except (DatabaseError, OperationalError, ProgrammingError):
         context['founder_timetable_source'] = None
         context['founder_exam_sources'] = [
             {'type': source_type, 'label': label, 'filename': None, 'version': 0, 'uploaded_at': None, 'has_file': False}
-            for source_type, label in (
-                ('test1', 'Test 1'), ('test2', 'Test 2'), ('ue', 'UE'),
-                ('supplementary', 'Supplementary'),
-            )
+            for source_type, label in (('test1', 'Test 1'), ('test2', 'Test 2'), ('ue', 'UE'))
         ]
     return render(request, 'admin_only/founder_SAAS_system_control.html', context)
 
