@@ -25,11 +25,20 @@
   --warning:#ff6b6b;
   --user-table-zoom:0.88;
   --user-table-zoom-base:0.88;
-  --user-table-font-base:0.85rem;
-  --user-table-th-font-base:0.85rem;
-  --user-table-cell-padding-x-base:10px;
-  --user-table-cell-padding-y-base:12px;
-  --user-table-min-width-base:700px;
+  --user-table-zoom-ratio:calc(var(--user-table-zoom) / var(--user-table-zoom-base));
+  --user-table-font-base:0.8rem;
+  --user-table-th-font-base:0.8rem;
+  --user-table-cell-padding-x-base:8px;
+  --user-table-cell-padding-y-base:7px;
+  --user-table-min-width-base:680px;
+  --user-table-registration-min-base:155px;
+  --user-table-actions-min-base:225px;
+  --user-table-action-font-base:0.76rem;
+  --user-table-action-padding-y-base:4px;
+  --user-table-action-padding-x-base:7px;
+  --user-table-status-font-base:0.76rem;
+  --user-table-status-padding-y-base:2px;
+  --user-table-status-padding-x-base:5px;
 }
 *{box-sizing:border-box; margin:0; padding:0;}
 
@@ -2515,6 +2524,8 @@ footer img:hover {
   border-radius: 8px;
   background: rgba(12, 16, 36, 0.2);
   padding: 5px;
+  width: 100%;
+  min-width: 0;
   max-width: 100%;
   position: relative;
 }
@@ -2523,7 +2534,7 @@ footer img:hover {
   width: 100%;
   border-collapse: collapse;
   table-layout: auto;
-  min-width: var(--user-table-min-width-base);
+  min-width: max(560px, calc(var(--user-table-min-width-base) * var(--user-table-zoom-ratio)));
   font-size: calc(var(--user-table-font-base) * var(--user-table-zoom) / var(--user-table-zoom-base));
 }
 
@@ -2560,7 +2571,7 @@ footer img:hover {
 
 .user-table th:nth-child(3),
 .user-table td:nth-child(3) {
-  min-width: 190px;
+  min-width: max(120px, calc(var(--user-table-registration-min-base) * var(--user-table-zoom-ratio)));
   white-space: nowrap;
   word-break: normal;
 }
@@ -2575,12 +2586,11 @@ footer img:hover {
 
 .user-table th:last-child,
 .user-table td:last-child {
-  min-width: 270px;
-  width: 270px;
+  min-width: max(180px, calc(var(--user-table-actions-min-base) * var(--user-table-zoom-ratio)));
 }
 
 .user-action-buttons {
-  min-width: 250px;
+  min-width: max(170px, calc(210px * var(--user-table-zoom-ratio)));
   flex-wrap: nowrap;
   white-space: nowrap;
 }
@@ -3198,31 +3208,33 @@ footer img:hover {
 /* Shrink user table */
 #usersTab .user-table th {
   padding: calc(var(--user-table-cell-padding-y-base) * var(--user-table-zoom) / var(--user-table-zoom-base))
-           calc(13px * var(--user-table-zoom) / var(--user-table-zoom-base));
-  font-size: calc(0.95rem * var(--user-table-zoom) / var(--user-table-zoom-base));
+           calc(var(--user-table-cell-padding-x-base) * var(--user-table-zoom-ratio));
+  font-size: calc(var(--user-table-th-font-base) * var(--user-table-zoom-ratio));
 }
 
 #usersTab .user-table td {
   padding: calc(var(--user-table-cell-padding-y-base) * var(--user-table-zoom) / var(--user-table-zoom-base))
-           calc(13px * var(--user-table-zoom) / var(--user-table-zoom-base));
-  font-size: calc(0.92rem * var(--user-table-zoom) / var(--user-table-zoom-base));
+           calc(var(--user-table-cell-padding-x-base) * var(--user-table-zoom-ratio));
+  font-size: calc(var(--user-table-font-base) * var(--user-table-zoom-ratio));
 }
 
 /* Shrink action buttons */
 #usersTab .user-action-btn {
-  padding: 5px 10px; /* Reduced from 6px 12px */
-  font-size: 0.82rem; /* Reduced from 0.85rem */
+  padding: calc(var(--user-table-action-padding-y-base) * var(--user-table-zoom-ratio))
+           calc(var(--user-table-action-padding-x-base) * var(--user-table-zoom-ratio));
+  font-size: calc(var(--user-table-action-font-base) * var(--user-table-zoom-ratio));
 }
 
 #usersTab .user-action-flag-btn {
-  padding: 3px 6px; /* Reduced from 4px 8px */
-  font-size: 0.72rem; /* Reduced from 0.75rem */
+  padding: calc(3px * var(--user-table-zoom-ratio)) calc(5px * var(--user-table-zoom-ratio));
+  font-size: calc(0.7rem * var(--user-table-zoom-ratio));
 }
 
 /* Shrink status badges */
 #usersTab .user-status-badge {
-  padding:1px 3.5px; /* Reduced from 4px 8px */
-  font-size: 0.82rem; /* Reduced from 0.85rem */
+  padding: calc(var(--user-table-status-padding-y-base) * var(--user-table-zoom-ratio))
+           calc(var(--user-table-status-padding-x-base) * var(--user-table-zoom-ratio));
+  font-size: calc(var(--user-table-status-font-base) * var(--user-table-zoom-ratio));
 }
 
 /* Shrink form buttons in user database */
@@ -3728,16 +3740,7 @@ footer img:hover {
 
 /* Reduce table header and cell sizes further for mobile */
 @media (max-width: 768px) {
-  #usersTab .user-table th,
-  #usersTab .user-table td {
-    padding: 9px 7px; /* Reduced from 10px 8px */
-    font-size: 0.82rem; /* Reduced from 0.85rem */
-  }
-
-  #usersTab .user-action-btn {
-    font-size: 0.78rem; /* Reduced from 0.8rem */
-    padding: 4px 7px; /* Reduced from 5px 8px */
-  }
+  #usersTab .user-table-container { margin-top: 12px; padding: 3px; }
 }
 
 /* Compact view for user action buttons */
@@ -6442,11 +6445,13 @@ async function refreshOwnerAdminSession(force = false) {
     ownerAdminSessionState = result.authenticated && result.session
       ? result.session
       : { authenticated: false, owner: null, tenant: null };
+    OWNER_ADMIN_AUTHENTICATED_ON_LOAD = ownerAdminSessionState.authenticated === true;
     if (ownerAdminSessionState.owner?.email) {
       adminEmail = ownerAdminSessionState.owner.email;
     }
   } catch (error) {
     ownerAdminSessionState = { authenticated: false, owner: null, tenant: null };
+    OWNER_ADMIN_AUTHENTICATED_ON_LOAD = false;
   }
 
   return ownerAdminSessionState;
@@ -7357,6 +7362,7 @@ function loginAdmin(sessionData = null) {
     owner: { email: adminEmail },
     tenant: null
   };
+  OWNER_ADMIN_AUTHENTICATED_ON_LOAD = ownerAdminSessionState.authenticated !== false;
 
   console.log('Admin login successful. Session saved for email:', adminEmail);
 
@@ -7430,6 +7436,14 @@ async function openAdminSection(target) {
 }
 
 async function logoutAdmin() {
+  OWNER_ADMIN_AUTHENTICATED_ON_LOAD = false;
+  ownerAdminSessionState = { authenticated: false, owner: null, tenant: null };
+  const timetable = window.UniCotTimetable;
+  try {
+    if (timetable) await timetable.setManagementAccess(false);
+  } catch (error) {
+    console.warn('Could not reset timetable editing state during logout:', error);
+  }
   if (document.body.classList.contains('timetable-section-open')) backFromScheduleManagement();
   document.getElementById('adminDashboard').classList.remove('active');
 
@@ -7438,15 +7452,18 @@ async function logoutAdmin() {
     section.style.display = 'none';
   });
 
-  ownerAdminSessionState = { authenticated: false, owner: null, tenant: null };
-
   try {
-    await fetch(`${OWNER_ADMIN_API_BASE_URL}/owner-admin-logout/`, {
+    const response = await fetch(`${OWNER_ADMIN_API_BASE_URL}/owner-admin-logout/`, {
       method: 'POST',
-      headers: { 'X-CSRFToken': getCSRFToken() }
+      headers: { 'X-CSRFToken': getCSRFToken(), 'Accept': 'application/json' },
+      credentials: 'same-origin',
+      cache: 'no-store'
     });
+    if (!response.ok) throw new Error(`Logout returned HTTP ${response.status}`);
   } catch (error) {
     console.warn('Could not clear server admin session:', error);
+    showTemporaryMessage('The server could not confirm logout. Reload this page and retry.', 'warning');
+    return;
   }
 
   // Stay inside the system after admin logout
@@ -7520,6 +7537,7 @@ function applyUserManagementTableZoom(zoom) {
   const clampedZoom = Math.min(1, Math.max(0.68, Number(zoom) || 0.88));
   const userSection = document.getElementById('userManagementSection') || document.documentElement;
   userSection.style.setProperty('--user-table-zoom', clampedZoom.toFixed(2));
+  userSection.style.setProperty('--user-table-zoom-ratio', (clampedZoom / 0.88).toFixed(4));
   try { localStorage.setItem(USER_MANAGEMENT_TABLE_ZOOM_KEY, String(clampedZoom)); }
   catch (error) { /* In-memory zoom remains available for this page view. */ }
 
@@ -13279,11 +13297,6 @@ function activateIntegratedTimetable(returnToAdmin = false) {
 
 async function openTimetableShortcut() {
   const timetable = window.UniCotTimetable;
-  const hasServerGrantedManagement = timetable?.hasManagementAccess?.() === true;
-  if (hasServerGrantedManagement || (IS_OWNER_TENANT_CONTEXT && await hasOwnerAdminSession())) {
-    await openScheduleManagement();
-    return;
-  }
   activateIntegratedTimetable(false);
   if (timetable) await timetable.setManagementAccess(false);
 }
@@ -13318,6 +13331,7 @@ function backFromScheduleManagement() {
 }
 
 function closeIntegratedTimetable() {
+  void window.UniCotTimetable?.setManagementAccess(false);
   document.body.classList.remove('timetable-section-open', 'timetable-permission-denied');
   const permissionNotice = document.getElementById('timetablePermissionNotice');
   if (permissionNotice) permissionNotice.hidden = true;
@@ -13333,18 +13347,22 @@ function closeIntegratedTimetable() {
   timetableReturnToAdmin = false;
 }
 
+function restoreTimetableReaderFromHistory() {
+  timetableHistoryNavigation = true;
+  activateIntegratedTimetable(false);
+  void window.UniCotTimetable?.setManagementAccess(false);
+}
+
 window.addEventListener('popstate', function() {
   if (window.location.hash === '#timetable') {
-    timetableHistoryNavigation = true;
-    activateIntegratedTimetable(false);
+    restoreTimetableReaderFromHistory();
   } else if (document.body.classList.contains('timetable-section-open')) {
     closeIntegratedTimetable();
   }
 });
 window.addEventListener('hashchange', function() {
   if (window.location.hash === '#timetable' && !document.body.classList.contains('timetable-section-open')) {
-    timetableHistoryNavigation = true;
-    activateIntegratedTimetable(false);
+    restoreTimetableReaderFromHistory();
   } else if (window.location.hash !== '#timetable' && document.body.classList.contains('timetable-section-open')) {
     closeIntegratedTimetable();
   }
@@ -14105,7 +14123,7 @@ const OWNER_ADMIN_API_BASE_URL = TENANT_API_PREFIX ? `${TENANT_API_PREFIX}/api` 
 const IS_OWNER_TENANT_CONTEXT = Boolean(TENANT_API_PREFIX);
 const CURRENT_TENANT_SLUG = '{{ tenant.subdomain|default:""|escapejs }}';
 const TENANT_SYSTEM_REQUIRES_ADMIN_GATE = {{ tenant_requires_owner_admin_gate|yesno:"true,false" }};
-const OWNER_ADMIN_AUTHENTICATED_ON_LOAD = {{ owner_admin_authenticated|yesno:"true,false" }};
+let OWNER_ADMIN_AUTHENTICATED_ON_LOAD = {{ owner_admin_authenticated|yesno:"true,false" }};
 
 function ownerAdminIsAuthenticated() {
   return OWNER_ADMIN_AUTHENTICATED_ON_LOAD || ownerAdminSessionState.authenticated === true;

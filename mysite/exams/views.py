@@ -199,6 +199,41 @@ def _safe_download_name(cohort, exam_type, version):
     return f'{stem}.pdf'
 
 
+def _exam_pdf_diagnostic_response(request, *, schema_name, exam_type, operation,
+                                  message, status, exception=None, source_version=None):
+    """Return a safe, correlated JSON error and retain the traceback in server logs."""
+    created = timezone.now()
+    error_id = f'UNI-EXAM-{created:%Y%m%d}-{uuid4().hex.upper()}'
+    supplied_request_id = str(request.headers.get('X-Client-Request-ID', '') or '').strip()
+    client_request_id = supplied_request_id if re.fullmatch(r'[A-Za-z0-9._:-]{1,100}', supplied_request_id) else None
+    context = {
+        'error_id': error_id,
+        'client_request_id': client_request_id,
+        'operation': operation,
+        'tenant_schema': schema_name,
+        'exam_type': exam_type,
+        'source_version': source_version,
+        'exception_type': type(exception).__name__ if exception else None,
+    }
+    if exception:
+        logger.exception('Examination PDF request failed: %s', context)
+    else:
+        logger.warning('Examination PDF request failed: %s', context)
+    response = JsonResponse({
+        'success': False,
+        'error': message,
+        'error_id': error_id,
+        'error_code': 'EXAM_PDF_REQUEST_FAILED',
+        'operation': operation,
+        'client_request_id': client_request_id,
+    }, status=status)
+    response['X-Error-ID'] = error_id
+    if client_request_id:
+        response['X-Client-Request-ID'] = client_request_id
+    response['Cache-Control'] = 'private, no-store'
+    return response
+
+
 @require_http_methods(['GET'])
 def api_tenant_exam_timetable_pdf(request, exam_type):
     if exam_type not in EXAM_TYPES:
@@ -208,6 +243,8 @@ def api_tenant_exam_timetable_pdf(request, exam_type):
     if not schema_name or schema_name in {'public', ''}:
         return JsonResponse({'success': False, 'error': 'A tenant timetable is required.'}, status=400)
 
+    operation = 'tenant_timetable_state'
+    version = None
     try:
         with schema_context(schema_name):
             tenant_state = TenantTimetableState.objects.filter(pk=1).values('state').first()
@@ -216,17 +253,22 @@ def api_tenant_exam_timetable_pdf(request, exam_type):
         if not isinstance(cohort, str) or not normalize_cohort(cohort):
             return JsonResponse({'success': False, 'error': 'This tenant has not saved a timetable cohort.'}, status=400)
 
+        operation = 'public_exam_source_lookup'
         with schema_context('public'):
             source = FounderExamTimetableSource.objects.filter(type=exam_type).first()
             if not source or not source.file:
                 return JsonResponse({'success': False, 'error': f'No {EXAM_LABELS[exam_type]} timetable has been uploaded.'}, status=404)
             version = source.version
             try:
+                operation = 'private_workbook_read'
                 with source.file.open('rb') as stored_file:
                     workbook_bytes = stored_file.read(MAX_UPLOAD_BYTES + 1)
-            except Exception:
-                logger.exception('Could not read examination source type=%s version=%s', exam_type, version)
-                return JsonResponse({'success': False, 'error': 'The examination timetable file is unavailable.'}, status=503)
+            except Exception as exc:
+                return _exam_pdf_diagnostic_response(
+                    request, schema_name=schema_name, exam_type=exam_type,
+                    operation=operation, message='The examination timetable file is unavailable.',
+                    status=503, exception=exc, source_version=version,
+                )
 
         if len(workbook_bytes) > MAX_UPLOAD_BYTES:
             return JsonResponse({'success': False, 'error': 'The examination timetable file is too large to process.'}, status=422)
@@ -234,11 +276,16 @@ def api_tenant_exam_timetable_pdf(request, exam_type):
         try:
             cached_pdf = cache.get(cache_key)
         except Exception:
+            logger.warning(
+                'Exam PDF cache lookup failed type=%s version=%s tenant_schema=%s',
+                exam_type, version, schema_name, exc_info=True,
+            )
             cached_pdf = None
         if cached_pdf:
             pdf_bytes = cached_pdf
         else:
             try:
+                operation = 'workbook_parse_and_pdf_render'
                 timetable = extract_exam_timetable(workbook_bytes, cohort)
                 if isinstance(timetable, ExamGrid):
                     pdf_bytes = build_exam_grid_pdf(timetable, exam_type, version)
@@ -251,18 +298,34 @@ def api_tenant_exam_timetable_pdf(request, exam_type):
                 return JsonResponse({'success': False, 'error': str(exc)}, status=409)
             except ExamTimetableError as exc:
                 return JsonResponse({'success': False, 'error': str(exc)}, status=422)
-            except Exception:
-                logger.exception('Failed to parse or render examination PDF type=%s version=%s', exam_type, version)
-                return JsonResponse({'success': False, 'error': 'The examination timetable could not be processed.'}, status=422)
+            except Exception as exc:
+                return _exam_pdf_diagnostic_response(
+                    request, schema_name=schema_name, exam_type=exam_type,
+                    operation=operation,
+                    message='The examination timetable could not be processed.',
+                    status=500, exception=exc, source_version=version,
+                )
             try:
                 cache.set(cache_key, pdf_bytes, timeout=300)
             except Exception:
-                logger.warning('Could not cache generated exam PDF type=%s version=%s', exam_type, version)
+                logger.warning(
+                    'Could not cache generated exam PDF type=%s version=%s tenant_schema=%s',
+                    exam_type, version, schema_name, exc_info=True,
+                )
         response = HttpResponse(pdf_bytes, content_type='application/pdf')
         response['Content-Disposition'] = f'attachment; filename="{_safe_download_name(cohort, exam_type, version)}"'
         response['Cache-Control'] = 'private, no-store'
         response['X-Exam-Source-Version'] = str(version)
         return response
-    except DatabaseError:
-        logger.exception('Examination PDF request failed for tenant schema=%s type=%s', schema_name, exam_type)
-        return JsonResponse({'success': False, 'error': 'The examination timetable is temporarily unavailable.'}, status=503)
+    except DatabaseError as exc:
+        return _exam_pdf_diagnostic_response(
+            request, schema_name=schema_name, exam_type=exam_type,
+            operation=operation, message='The examination timetable is temporarily unavailable.',
+            status=503, exception=exc, source_version=version,
+        )
+    except Exception as exc:
+        return _exam_pdf_diagnostic_response(
+            request, schema_name=schema_name, exam_type=exam_type,
+            operation=operation, message='The examination timetable could not be downloaded.',
+            status=500, exception=exc, source_version=version,
+        )
