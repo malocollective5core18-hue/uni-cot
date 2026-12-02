@@ -318,6 +318,19 @@ class ExamApiTests(SimpleTestCase):
             'api_demo_exam_timetable_pdf',
         )
 
+    def test_tenant_exam_pdf_client_dispatch_accepts_url_arguments_and_get(self):
+        path = '/t/bcit/2/2MHhWJsnR4jrnBNc1uBh/api/timetable/exam-pdf/test1/'
+        request = self.factory.get(path)
+        match = resolve(path)
+        response = match.func(request, *match.args, **match.kwargs)
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(json.loads(response.content)['error_code'], 'EXAM_PDF_TENANT_REQUIRED')
+        self.assertEqual(match.view_name, 'api_tenant_exam_timetable_pdf')
+        self.assertEqual(match.kwargs, {
+            'tenant_slug': 'bcit', 'tenant_id': 2,
+            'tenant_key': '2MHhWJsnR4jrnBNc1uBh', 'exam_type': 'test1',
+        })
+
     def test_exam_pdf_request_id_is_server_generated_and_client_id_is_strictly_validated(self):
         request = self.factory.get(
             '/api/timetable/exam-pdf/test1/',

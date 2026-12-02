@@ -330,7 +330,7 @@ def exam_pdf_unhandled_server_error(request):
 
 
 @require_http_methods(['GET'])
-def api_tenant_exam_timetable_pdf(request, exam_type):
+def api_tenant_exam_timetable_pdf(request, exam_type, *args, **kwargs):
     context = _exam_pdf_request_context(request, exam_type)
     _exam_pdf_log_event(context, 'EXAM_PDF_REQUEST_RECEIVED')
     if exam_type not in EXAM_TYPES:
