@@ -13278,23 +13278,27 @@ function activateIntegratedTimetable(returnToAdmin = false) {
 }
 
 async function openTimetableShortcut() {
-  if (IS_OWNER_TENANT_CONTEXT && await hasOwnerAdminSession()) {
+  const timetable = window.UniCotTimetable;
+  const hasServerGrantedManagement = timetable?.hasManagementAccess?.() === true;
+  if (hasServerGrantedManagement || (IS_OWNER_TENANT_CONTEXT && await hasOwnerAdminSession())) {
     await openScheduleManagement();
     return;
   }
   activateIntegratedTimetable(false);
-  if (window.UniCotTimetable) await window.UniCotTimetable.setManagementAccess(false);
+  if (timetable) await timetable.setManagementAccess(false);
 }
 
 async function openScheduleManagement() {
-  if (!(await ensureOwnerAdminSectionAccess('Schedule and Venue Management'))) return;
+  const timetable = window.UniCotTimetable;
+  const hasServerGrantedManagement = timetable?.hasManagementAccess?.() === true;
+  if (!hasServerGrantedManagement && !(await ensureOwnerAdminSectionAccess('Schedule and Venue Management'))) return;
   document.getElementById('adminDashboard')?.classList.remove('active');
   activateIntegratedTimetable(true);
   const permissionNotice = document.getElementById('timetablePermissionNotice');
-  if (window.UniCotTimetable && !(await window.UniCotTimetable.setManagementAccess(true))) {
+  if (timetable && !(await timetable.setManagementAccess(true))) {
     if (permissionNotice) permissionNotice.hidden = false;
     const message = document.getElementById('timetablePermissionMessage');
-    const diagnostic = window.UniCotTimetable?.getManagementAccessError?.();
+    const diagnostic = timetable.getManagementAccessError?.();
     if (message && diagnostic) message.textContent = diagnostic;
   } else if (permissionNotice) {
     permissionNotice.hidden = true;
