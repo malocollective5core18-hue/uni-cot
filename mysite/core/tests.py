@@ -2550,6 +2550,30 @@ class SharedRateLimitTests(CacheIsolationMixin, SimpleTestCase):
 
 
 class MemberPollingTemplateTests(SimpleTestCase):
+    def test_dashboard_mobile_navigation_exposes_and_enforces_open_state(self):
+        for template_name, menu_id, sidebar_id, threshold, class_name, inert_expression in (
+            ('owner_dashboard.html', 'mb', 'sb', '720px', 'open', 'sb.inert = !sb.classList.contains'),
+            ('member_dashboard.html', 'mb', 'sb', '720px', 'open', 'sb.inert = !sb.classList.contains'),
+            (
+                'admin_only/founder_SAAS_system_control.html', 'fc-menu-btn',
+                'fc-sidebar', '820px', 'is-open',
+                'sidebar.inert = !sidebar.classList.contains',
+            ),
+        ):
+            source = (settings.BASE_DIR / 'templates' / template_name).read_text()
+            self.assertIn(f'aria-controls="{sidebar_id}" aria-expanded="false"', source)
+            self.assertIn(f'matchMedia("(max-width: {threshold})")', source)
+            self.assertIn(inert_expression, source)
+            self.assertIn('aria-expanded', source)
+            self.assertIn('mb.focus();' if menu_id == 'mb' else 'menuBtn.focus();', source)
+            self.assertIn(f'classList.toggle("{class_name}", isOpen)', source)
+
+    def test_shared_dashboard_typography_does_not_scale_by_viewport_width(self):
+        base_source = (settings.BASE_DIR / 'templates' / 'base.html').read_text()
+        self.assertNotIn('font-size: clamp(0.7rem, 1vw, 2rem);', base_source)
+        self.assertIn('font-size: 1rem;', base_source)
+        self.assertIn('button, input, textarea, select, table {\n            font-size: inherit;', base_source)
+
     def test_owner_login_confirms_tenant_session_before_redirecting(self):
         system_source = (settings.BASE_DIR / 'templates/system_index.html').read_text()
         login_flow = system_source[

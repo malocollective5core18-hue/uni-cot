@@ -859,6 +859,14 @@ body.fc-active {
   box-shadow: 0 0 0 3px rgba(79,142,247,0.1);
   background: rgba(79,142,247,0.04);
 }
+.fc-field input:focus-visible,
+.fc-field select:focus-visible,
+.fc-menu-btn:focus-visible,
+.fc-nav-item:focus-visible,
+.btn:focus-visible {
+  outline: 3px solid #bfdbfe;
+  outline-offset: 2px;
+}
 .fc-field-inner { min-height: 34px; padding: 0 10px; font-size: 13px; }
 
 /* ── TENANT GRID ── */
@@ -1385,7 +1393,7 @@ body.fc-active {
     <!-- ════ TOPBAR ════ -->
     <header class="fc-topbar">
       <div class="fc-topbar-brand">
-        <button class="fc-menu-btn" id="fc-menu-btn" aria-label="Toggle navigation">☰</button>
+        <button class="fc-menu-btn" id="fc-menu-btn" type="button" aria-label="Open navigation" aria-controls="fc-sidebar" aria-expanded="false">☰</button>
         <div class="fc-logo">FC</div>
         <div class="fc-brand-text">
           <strong>Founder Control</strong>
@@ -2382,11 +2390,15 @@ body.fc-active {
   var current = "overview";
 
   function switchTo(pageId) {
-    if (pageId === current) return;
+    if (pageId === current) {
+      setFounderSidebarOpen(false);
+      return;
+    }
     
     var leaving = document.getElementById("page-" + current);
     var arriving = document.getElementById("page-" + pageId);
     if (!arriving) return;
+    setFounderSidebarOpen(false);
 
     if (leaving) {
       leaving.classList.add("exit");
@@ -2409,8 +2421,6 @@ body.fc-active {
       window.location.hash = pageId;
     }
 
-    var sidebar = document.getElementById("fc-sidebar");
-    if (sidebar) sidebar.classList.remove("is-open");
   }
 
   navItems.forEach(function(item) {
@@ -2429,18 +2439,33 @@ body.fc-active {
   // ── Mobile sidebar toggle ──
   var menuBtn = document.getElementById("fc-menu-btn");
   var sidebar = document.getElementById("fc-sidebar");
+  var mobileNavQuery = window.matchMedia("(max-width: 820px)");
+  function setFounderSidebarOpen(open) {
+    if (!menuBtn || !sidebar) return;
+    var isOpen = Boolean(open);
+    sidebar.classList.toggle("is-open", isOpen);
+    sidebar.inert = mobileNavQuery.matches && !isOpen;
+    menuBtn.setAttribute("aria-expanded", String(isOpen));
+    menuBtn.setAttribute("aria-label", isOpen ? "Close navigation" : "Open navigation");
+  }
   if (menuBtn && sidebar) {
+    setFounderSidebarOpen(false);
+    mobileNavQuery.addEventListener("change", function() {
+      if (!mobileNavQuery.matches) setFounderSidebarOpen(false);
+      else sidebar.inert = !sidebar.classList.contains("is-open");
+    });
     menuBtn.addEventListener("click", function() {
-      sidebar.classList.toggle("is-open");
+      setFounderSidebarOpen(!sidebar.classList.contains("is-open"));
     });
     document.addEventListener("click", function(e) {
-      if (sidebar.classList.contains("is-open") && !sidebar.contains(e.target) && e.target !== menuBtn) {
-        sidebar.classList.remove("is-open");
+      if (sidebar.classList.contains("is-open") && !sidebar.contains(e.target) && !menuBtn.contains(e.target)) {
+        setFounderSidebarOpen(false);
       }
     });
     document.addEventListener("keydown", function(e) {
       if (e.key === "Escape" && sidebar.classList.contains("is-open")) {
-        sidebar.classList.remove("is-open");
+        setFounderSidebarOpen(false);
+        menuBtn.focus();
       }
     });
   }

@@ -478,7 +478,7 @@ body {
         <div class="brand-name">{{ member.program_name }}</div>
         <div class="brand-sub">Member dashboard</div>
       </div>
-      <button class="menu-btn" id="mb" aria-label="Toggle navigation">☰</button>
+      <button class="menu-btn" id="mb" type="button" aria-label="Open navigation" aria-controls="sb" aria-expanded="false">☰</button>
     </div>
     <div class="topbar-section-label">
       <span id="tsec-text">Welcome</span>
@@ -824,10 +824,14 @@ var topLabel = document.getElementById("tsec-text");
 var current = "welcome";
 
 function switchTo(id){
-  if(id === current) return;
+  if(id === current){
+    setMobileSidebarOpen(false);
+    return;
+  }
   var leaving = document.getElementById("page-"+current);
   var arriving = document.getElementById("page-"+id);
   if(!arriving) return;
+  setMobileSidebarOpen(false);
 
   leaving.classList.add("exit");
   setTimeout(function(){
@@ -850,8 +854,6 @@ function switchTo(id){
     window.location.hash = id;
   }
 
-  var sb = document.getElementById("sb");
-  if(sb) sb.classList.remove("open");
 }
 
 navItems.forEach(function(a){
@@ -869,16 +871,31 @@ document.querySelectorAll("[data-goto]").forEach(function(btn){
 
 var mb = document.getElementById("mb");
 var sb = document.getElementById("sb");
+var mobileNavQuery = window.matchMedia("(max-width: 720px)");
+function setMobileSidebarOpen(open){
+  if(!mb || !sb) return;
+  var isOpen = Boolean(open);
+  sb.classList.toggle("open", isOpen);
+  sb.inert = mobileNavQuery.matches && !isOpen;
+  mb.setAttribute("aria-expanded", String(isOpen));
+  mb.setAttribute("aria-label", isOpen ? "Close navigation" : "Open navigation");
+}
 if(mb && sb){
-  mb.addEventListener("click",function(){ sb.classList.toggle("open"); });
+  setMobileSidebarOpen(false);
+  mobileNavQuery.addEventListener("change",function(){
+    if(!mobileNavQuery.matches) setMobileSidebarOpen(false);
+    else sb.inert = !sb.classList.contains("open");
+  });
+  mb.addEventListener("click",function(){ setMobileSidebarOpen(!sb.classList.contains("open")); });
   document.addEventListener("click",function(e){
     if(sb.classList.contains("open") && !sb.contains(e.target) && !mb.contains(e.target)){
-      sb.classList.remove("open");
+      setMobileSidebarOpen(false);
     }
   });
   document.addEventListener("keydown", function(e){
-    if(e.key === "Escape"){
-      sb.classList.remove("open");
+    if(e.key === "Escape" && sb.classList.contains("open")){
+      setMobileSidebarOpen(false);
+      mb.focus();
     }
   });
 }
