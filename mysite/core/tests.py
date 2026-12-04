@@ -1587,7 +1587,7 @@ class CompanyShowcaseTemplateTests(TestCase):
         "https://lomi-apple.onrender.com",
         "https://speakora-ghfw.onrender.com/",
         "https://stanslau2025.github.io/DFIX_DGXcore",
-        "https://34.35.47.111:3000",
+        "https://hotbandowifi.online/",
         "https://www.mauzosheetai.co.tz/",
         "https://zima.co.tz/",
     )
@@ -1612,6 +1612,7 @@ class CompanyShowcaseTemplateTests(TestCase):
                 rf'href="{re.escape(url)}"[^>]*target="_blank"[^>]*rel="noopener noreferrer"',
             )
         self.assertIn('BLACKSCIENCE Technologies', rendered)
+        self.assertNotIn('https://34.35.47.111:3000', rendered)
 
     def test_index_showcase_renders_before_blog_without_queries(self):
         self._assert_showcase("index.html")
