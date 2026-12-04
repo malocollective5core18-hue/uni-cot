@@ -80,11 +80,16 @@ window.UniCotTimetable = (() => {
 
       function splitCodeAndTitle(rawModule) {
         const cleaned = String(rawModule || '').replace(/\s+/g, ' ').trim();
-        const match = cleaned.match(/^([A-Z]{2,4}\s*\d{4,5}[A-Z]?(?:\/[A-Z]{2,4}\s*\d{4,5}[A-Z]?)*)\s+(.+)$/);
+        const match = cleaned.match(/^([A-Z]{1,8}\s*(?:-\s*)?\d{3,6}[A-Z]?(?:\s*\/\s*[A-Z]{1,8}\s*(?:-\s*)?\d{3,6}[A-Z]?)*)\s*[-–—:]?\s*(.*)$/i);
         if (match) {
-          return { code: match[1].trim(), title: match[2].trim() };
+          return { code: match[1].trim().replace(/\s+/g, ' '), title: match[2].trim() || cleaned };
         }
-        return { code: cleaned.slice(0, 14), title: cleaned };
+        return { code: '', title: cleaned };
+      }
+
+      function timetableDayName(value) {
+        const match = String(value || '').match(/^\s*(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b/i);
+        return match ? DAYS.find(day => day.toLowerCase() === match[1].toLowerCase()) || '' : '';
       }
 
       function formatInstitutionSubtitle(title) {
@@ -130,12 +135,15 @@ window.UniCotTimetable = (() => {
           const cell = ws[addr];
           return cell && cell.v !== undefined && cell.v !== null ? String(cell.v).trim() : '';
         };
+        const rowTimeColumns = rowIndex => Array.from({length: range.e.c - range.s.c + 1}, (_, offset) => range.s.c + offset)
+          .filter(column => /\d{1,2}:\d{2}\s*[-–]\s*\d{1,2}:\d{2}/.test(getCellText(rowIndex, column)));
 
         const parsedSchedules = [];
         const venueSet = new Set(DEFAULT_VENUES);
         let detectedInstitution = state.institutionTitle;
         let currentCohort = null;
         let idCounter = 1;
+        let timeColumns = [];
 
         let r = range.s.r;
         while (r <= range.e.r) {
@@ -144,55 +152,56 @@ window.UniCotTimetable = (() => {
 
           if (colA.toUpperCase().includes('NATIONAL INSTITUTE OF TRANSPORT')) {
             detectedInstitution = colA;
-            const nextColB = getCellText(r + 1, 1);
-            if (nextColB && !nextColB.startsWith('07:00')) {
-              currentCohort = nextColB;
-              r += 3;
-              continue;
-            }
           }
 
-          if (DAYS.includes(colA) && currentCohort) {
-            const dayName = colA;
-            const dayMerge = mergeSpanMap.get(`${r},0`);
-            const dayHeight = dayMerge ? dayMerge.rowSpan : 3;
+          const nextTimeColumns = r + 1 <= range.e.r ? rowTimeColumns(r + 1) : [];
+          if (nextTimeColumns.length) {
+            const candidate = Array.from({length: Math.min(5, range.e.c + 1)}, (_, column) => getCellText(r, column))
+              .find(value => value && !value.toUpperCase().includes('NATIONAL INSTITUTE OF TRANSPORT') && !/\d{1,2}:\d{2}\s*[-–]\s*\d{1,2}:\d{2}/.test(value));
+            if (candidate) currentCohort = candidate;
+            timeColumns = nextTimeColumns;
+            r += 1;
+            continue;
+          }
 
-            if (dayName === 'Sunday' && (colB.toLowerCase() === '-x-' || colB === '---')) {
+          const dayName = timetableDayName(colA);
+          if (dayName && currentCohort) {
+            const dayMerge = mergeSpanMap.get(`${r},0`);
+            let dayHeight = dayMerge ? dayMerge.rowSpan : 0;
+            if (!dayHeight) {
+              for (let next = r + 1; next <= Math.min(range.e.r, r + 6); next++) {
+                if (timetableDayName(getCellText(next, 0)) || rowTimeColumns(next).length) { dayHeight = next - r; break; }
+              }
+              if (!dayHeight) dayHeight = Math.min(3, range.e.r - r + 1);
+            }
+            if (!timeColumns.length) timeColumns = Array.from({length: Math.min(64, range.e.c - range.s.c)}, (_, index) => range.s.c + index + 1);
+
+            if (dayName === 'Sunday' && timeColumns.every(column => ['', '---', '-x-', '-'].includes(getCellText(r, column).toLowerCase()))) {
               r += dayHeight;
               continue;
             }
 
-            for (let c = 1; c <= 14; c++) {
+            const firstSlotColumn = Math.min(...timeColumns);
+            const lastSlotColumn = Math.max(...timeColumns);
+            for (const c of timeColumns) {
               if (coveredByHorizontalMerge.has(`${r},${c}`)) continue;
 
               const cellMerge = mergeSpanMap.get(`${r},${c}`);
-              const duration = cellMerge ? Math.min(cellMerge.colSpan, 15 - c) : 1;
+              const duration = cellMerge ? Math.min(cellMerge.colSpan, lastSlotColumn - c + 1) : 1;
 
               const lines = [];
               for (let dr = 0; dr < dayHeight; dr++) {
                 const txt = getCellText(r + dr, c);
-                if (txt && txt !== '---' && txt.toLowerCase() !== '-x-') {
+                if (txt && !['---', '-x-', '-', '.'].includes(txt.toLowerCase()) && !txt.toLowerCase().startsWith('timetable generated with')) {
                   lines.push(txt);
                 }
               }
 
-              if (lines.length >= 2) {
-                let rawModule = '', lecturer = '', venue = '';
-                if (lines.length >= 4) {
-                  rawModule = `${lines[1]} (${lines[0]})`;
-                  lecturer = lines[2];
-                  venue = lines[3];
-                } else if (lines.length === 3) {
-                  rawModule = lines[0];
-                  lecturer = lines[1];
-                  venue = lines[2];
-                } else {
-                  rawModule = lines[0];
-                  lecturer = lines[1];
-                  venue = 'TBA';
-                }
-
-                const { code, title } = splitCodeAndTitle(rawModule);
+              if (lines.length) {
+                const moduleIndex = Math.max(0, lines.findIndex(line => /^[A-Z]{1,8}\s*(?:-\s*)?\d{3,6}/i.test(line)));
+                const { code, title } = splitCodeAndTitle(lines[moduleIndex]);
+                const lecturer = lines[moduleIndex + 1] || '';
+                const venue = lines[moduleIndex + 2] || 'TBA';
                 if (venue && venue !== 'TBA') venueSet.add(venue);
 
                 parsedSchedules.push({
@@ -202,7 +211,7 @@ window.UniCotTimetable = (() => {
                   title,
                   lecturer,
                   day: dayName,
-                  startSlot: c - 1,
+                  startSlot: c - firstSlotColumn,
                   duration,
                   venue,
                   status: null

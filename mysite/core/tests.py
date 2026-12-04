@@ -256,6 +256,50 @@ class StudentTimetableCatalogueParserTests(SimpleTestCase):
         }])
         self.assertEqual(course['schedules'][0]['lecturer'], 'Dr Example')
 
+    def test_catalogue_reads_column_a_cohort_date_day_labels_and_variable_time_grid(self):
+        from openpyxl import Workbook
+        from core.timetable_catalogue import parse_student_timetable
+
+        output = BytesIO()
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.title = 'STUDENTS'
+        sheet['A1'] = 'NATIONAL INSTITUTE OF TRANSPORT FIRST SEMESTER TIMETABLE'
+        sheet['A2'] = 'CICT (140)'
+        for column, label in enumerate(('07:00-08:00', '08:00-09:00', '09:00-10:00', '10:00-11:00'), 2):
+            sheet.cell(3, column, label)
+        sheet.merge_cells('A4:A6')
+        sheet['A4'] = 'Monday 05/01/2026'
+        sheet.merge_cells('D4:E4')
+        sheet['D4'] = 'ITT 05108 — Computer Maintenance and Repair I'
+        sheet['D5'] = 'Dr Example'
+        sheet['D6'] = 'Learning Room 2'
+        workbook.save(output)
+        workbook.close()
+
+        result = parse_student_timetable(BytesIO(output.getvalue()), 'STUDENTS')
+
+        self.assertEqual(result['institution_title'], 'NATIONAL INSTITUTE OF TRANSPORT FIRST SEMESTER TIMETABLE')
+        self.assertEqual(len(result['courses']), 1)
+        course = result['courses'][0]
+        self.assertEqual((course['cohort'], course['code'], course['title']), (
+            'CICT (140)', 'ITT 05108', 'Computer Maintenance and Repair I',
+        ))
+        self.assertEqual(course['schedules'][0]['day'], 'Monday')
+        self.assertEqual(course['schedules'][0]['startSlot'], 2)
+        self.assertEqual(course['schedules'][0]['duration'], 2)
+        self.assertEqual(course['schedules'][0]['lecturer'], 'Dr Example')
+        self.assertEqual(course['schedules'][0]['venue'], 'Learning Room 2')
+        self.assertEqual(course['availability'][0]['time'], '09:00–11:00')
+
+    def test_catalogue_keeps_title_only_and_institute_module_code_variants_searchable(self):
+        from core.timetable_catalogue import _split_code_title
+
+        self.assertEqual(_split_code_title('AET - 04203P Automotive Systems Operation'), (
+            'AET - 04203P', 'Automotive Systems Operation',
+        ))
+        self.assertEqual(_split_code_title('Computing for Transport'), ('', 'Computing for Transport'))
+
     def test_upload_endpoint_returns_correlated_json_for_irrelevant_sheet_without_database_queries(self):
         upload = FounderWorkbookValidationTests()._upload(['Lecturer'], populated_sheet='Lecturer')
         request = RequestFactory().post('/api/founder/timetable-source/', {
