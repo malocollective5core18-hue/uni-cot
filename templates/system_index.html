@@ -7498,9 +7498,13 @@ async function initializeTenantOwnerSystemGate() {
   pendingAdminTarget = 'properties';
 
   if (ownerAdminSessionState.authenticated === true) {
-    const targetUrl = getAdminTargetUrl('properties');
-    pendingAdminTarget = null;
-    navigateWithLoader(targetUrl, 'Opening Properties Admin Panel...', 'Owner session verified');
+    if (params.get('adminTarget') === 'properties') {
+      const targetUrl = getAdminTargetUrl('properties');
+      pendingAdminTarget = null;
+      navigateWithLoader(targetUrl, 'Opening Properties Admin Panel...', 'Owner session verified');
+      return;
+    }
+    openAdminDashboardDirect();
     return;
   }
 

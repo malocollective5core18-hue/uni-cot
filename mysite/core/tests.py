@@ -1630,6 +1630,7 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
         self.assertIn("getAdminTargetUrl('properties')", system)
         self.assertIn('Tap the 0 in RING-0 five times', system)
         self.assertIn('await refreshOwnerAdminSession(OWNER_ADMIN_AUTHENTICATED_ON_LOAD)', system)
+        self.assertIn('openAdminDashboardDirect();', system[system.index('async function initializeTenantOwnerSystemGate'):])
 
     def test_browser_local_demo_script_is_discoverable_by_collectstatic(self):
         found = finders.find('js/public-timetable-demo.js')
