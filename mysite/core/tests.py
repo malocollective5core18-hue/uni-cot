@@ -1680,7 +1680,7 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
 
     def test_properties_admin_refresh_uses_all_real_pages_and_normalizes_legacy_values(self):
         properties = (settings.BASE_DIR / 'templates' / 'properties.html').read_text()
-        self.assertIn('fetchAllPropertiesFromApi()', properties)
+        self.assertIn('async function fetchAllPropertiesFromApi(firstPage = null)', properties)
         self.assertIn('firstPage.meta?.total_pages', properties)
         self.assertIn('page_size=100', properties)
         self.assertIn("String(property.status || '').trim().toLowerCase() === 'claimed'", properties)
@@ -1688,11 +1688,29 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
         self.assertIn("Boolean(property.registration_number)", properties)
         self.assertIn("data:image/svg+xml", properties)
         load_flow = properties[
-            properties.index('async function loadProperties()'):properties.index('// Refresh UI after API-backed property changes')
+            properties.index('async function loadProperties({ allPages = false }'):properties.index('// Refresh UI after API-backed property changes')
         ]
+        self.assertIn('const shouldLoadAll = allPages || document.getElementById', load_flow)
+        self.assertIn('fetchAllPropertiesFromApi(firstPage)', load_flow)
         self.assertIn("classList.contains('active')) loadAdminProperties()", load_flow)
         self.assertIn('Preserve the last successfully loaded records if refresh fails.', load_flow)
-        self.assertIn('const refreshed = await loadProperties();', properties)
+        self.assertIn('const refreshed = await loadProperties({ allPages: true });', properties)
+
+    def test_properties_view_defers_unneeded_assets_and_admin_table_rendering(self):
+        properties = (settings.BASE_DIR / 'templates' / 'properties.html').read_text()
+        self.assertNotIn('<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js', properties)
+        self.assertGreaterEqual(properties.count('loading="lazy" decoding="async"'), 5)
+        admin_load = properties[
+            properties.index('function loadAdminProperties()'):properties.index('function updateAdminStats()')
+        ]
+        self.assertIn('renderAdminTable(currentAdminTab)', admin_load)
+        self.assertNotIn('renderAllAdminTables', properties)
+        page_init = properties[
+            properties.index("document.addEventListener('DOMContentLoaded', async function()", properties.index('function checkAdminAccess')):
+            properties.index('function startAdminUpdatesPolling')
+        ]
+        self.assertIn('if (directAdminRequest) return;', page_init)
+        self.assertIn('await loadProperties();', page_init)
 
     def test_browser_local_demo_script_is_discoverable_by_collectstatic(self):
         found = finders.find('js/public-timetable-demo.js')

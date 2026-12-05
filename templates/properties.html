@@ -13,11 +13,6 @@
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
      <link rel="icon" type="image/png" href="https://res.cloudinary.com/dcpqnmdas/image/upload/t_uni2/uni1_bmlyut.png">
 
-    <!-- Supabase JS (required for realtime and DB) -->
-    <!-- NEW (v2.x) -->
-    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.38.0/dist/umd/supabase.min.js"></script>
-
     <!-- Modular integration scripts (disabled - files not present) -->
     <!--
     <script src="js/config.js"></script>
@@ -2709,7 +2704,9 @@ function checkAdminAccess() {
             setTimeout(async () => {
                 if (await hasOwnerAdminSession()) {
                     showAdminPanel();
-                    loadAdminProperties();
+                    await loadProperties({ allPages: true });
+                    setupRealtimeSync();
+                    startAdminUpdatesPolling();
                     updateBackButtonText();
                     showMessage('Welcome to Admin Panel!', 'success');
                 } else {
@@ -2757,9 +2754,14 @@ function updateBackButtonText() {
 
     // Initialize page
     document.addEventListener('DOMContentLoaded', async function() {
+        const directAdminRequest = ['direct'].includes(new URLSearchParams(window.location.search).get('admin'))
+            || new URLSearchParams(window.location.search).get('autoReturn') === 'true';
         // Start the protected-panel handoff before public gallery loading. A
         // slow properties request must not hold up an authenticated owner.
         checkAdminAccess();
+        // Direct admin entry is handled after the tenant session check. Avoid
+        // building the public gallery before authorization and the admin data load.
+        if (directAdminRequest) return;
         if (!OWNER_ADMIN_AUTHENTICATED_ON_LOAD) await refreshOwnerAdminSession(true);
         await loadProperties();
         updateStats();
@@ -2785,6 +2787,10 @@ function startAdminUpdatesPolling() {
         isEditing: () => Boolean(document.querySelector('form:focus-within, [role="dialog"]:focus-within')),
         onData: result => {
             if (!result || result.success === false || !Array.isArray(result.data)) return;
+            if (document.getElementById('adminPanel')?.classList.contains('active')) {
+                void loadProperties({ allPages: true });
+                return;
+            }
             const next = result.data.map(mapApiPropertyToFrontend).filter(Boolean);
             if (JSON.stringify(next) === JSON.stringify(properties)) return;
             properties = next;
@@ -2854,14 +2860,17 @@ document.addEventListener('visibilitychange', function() {
             const result = await response.json().catch(() => ({}));
             if (!response.ok || result.success === false) return;
 
-            const newProps = (await fetchAllPropertiesFromApi()).map(mapApiPropertyToFrontend).filter(Boolean);
+            const records = document.getElementById('adminPanel')?.classList.contains('active')
+                ? await fetchAllPropertiesFromApi(result)
+                : result.data;
+            const newProps = records.map(mapApiPropertyToFrontend).filter(Boolean);
 
             if (JSON.stringify(newProps) !== JSON.stringify(properties)) {
                 properties = newProps;
                 updatePropertiesCount();
                 updateStats();
-                loadGallery();
                 if (document.getElementById('adminPanel')?.classList.contains('active')) loadAdminProperties();
+                else loadGallery();
                 showMessage('Properties updated from database', 'success');
             }
         } catch (e) {
@@ -2872,20 +2881,23 @@ document.addEventListener('visibilitychange', function() {
     // ==================== PROPERTY MANAGEMENT FUNCTIONS ====================
     
     // Load properties from API
-    async function loadProperties() {
+    async function loadProperties({ allPages = false } = {}) {
         try {
-            properties = (await fetchAllPropertiesFromApi()).map(mapApiPropertyToFrontend).filter(Boolean);
+            const firstPage = await fetchPropertiesPage(1);
+            const shouldLoadAll = allPages || document.getElementById('adminPanel')?.classList.contains('active');
+            const records = shouldLoadAll ? await fetchAllPropertiesFromApi(firstPage) : firstPage.data;
+            properties = records.map(mapApiPropertyToFrontend).filter(Boolean);
 
             updatePropertiesCount();
-            loadGallery();
             if (document.getElementById('adminPanel')?.classList.contains('active')) loadAdminProperties();
+            else loadGallery();
             return true;
         } catch (e) {
             console.error('Error loading properties from database:', e);
             showMessage('Error loading properties data', 'error');
             // Preserve the last successfully loaded records if refresh fails.
-            loadGallery();
             if (document.getElementById('adminPanel')?.classList.contains('active')) loadAdminProperties();
+            else loadGallery();
             return false;
         }
     }
@@ -2902,8 +2914,8 @@ document.addEventListener('visibilitychange', function() {
         return result;
     }
 
-    async function fetchAllPropertiesFromApi() {
-        const firstPage = await fetchPropertiesPage(1);
+    async function fetchAllPropertiesFromApi(firstPage = null) {
+        firstPage = firstPage || await fetchPropertiesPage(1);
         const allRecords = [...firstPage.data];
         const totalPages = Math.max(1, Number(firstPage.meta?.total_pages) || 1);
         for (let startPage = 2; startPage <= totalPages; startPage += 4) {
@@ -3643,7 +3655,7 @@ function fallbackToLocalPreview(file) {
         
         card.innerHTML = `
             <div style="position: relative;">
-                <img src="${property.image}" alt="${property.type}" class="property-image">
+                <img src="${property.image}" alt="${property.type}" class="property-image" loading="lazy" decoding="async" width="320" height="200">
                 ${recentBadge}
             </div>
             <div class="property-content">
@@ -3859,7 +3871,7 @@ async function adminLogin() {
     if (await hasOwnerAdminSession()) {
         closeAdminLogin();
         showAdminPanel();
-        loadAdminProperties();
+        await loadProperties({ allPages: true });
         updateBackButtonText();
         showMessage('Admin session verified!', 'success');
     } else {
@@ -3916,7 +3928,7 @@ async function logoutAdmin() {
     function loadAdminProperties() {
         adminProperties = Array.isArray(properties) ? [...properties] : [];
         updateAdminStats();
-        renderAllAdminTables();
+        renderAdminTable(currentAdminTab);
     }
     
     // Update admin statistics
@@ -3934,7 +3946,7 @@ async function logoutAdmin() {
     
     // Refresh admin data
     async function refreshAdminData() {
-        const refreshed = await loadProperties();
+        const refreshed = await loadProperties({ allPages: true });
         if (refreshed) showMessage('Properties refreshed from the server.', 'success');
     }
     
@@ -3984,14 +3996,6 @@ async function logoutAdmin() {
     // Search admin properties
     function searchAdminProperties() {
         renderAdminTable(currentAdminTab);
-    }
-    
-    // Render all admin tables
-    function renderAllAdminTables() {
-        renderAdminTable('all');
-        renderAdminTable('claimed');
-        renderAdminTable('unclaimed');
-        renderAdminTable('recent');
     }
     
     // Render admin table based on tab
@@ -4063,7 +4067,7 @@ async function logoutAdmin() {
             
             tableHTML += `
                 <tr>
-            <td data-label="Image"><img src="${property.image}" alt="${property.type}" class="property-image-small"></td>
+            <td data-label="Image"><img src="${property.image}" alt="${property.type}" class="property-image-small" loading="lazy" decoding="async" width="42" height="42"></td>
                     <td data-label="Type">
                         <span class="category-badge">${property.category === 'id' ? 'ID Card' : 'Other'}</span><br>
                         <small>${property.type}</small>
@@ -4124,7 +4128,7 @@ async function logoutAdmin() {
             
             tableHTML += `
                 <tr>
-                    <td data-label="Image"><img src="${property.image}" alt="${property.type}" class="property-image-small"></td>
+                    <td data-label="Image"><img src="${property.image}" alt="${property.type}" class="property-image-small" loading="lazy" decoding="async" width="42" height="42"></td>
                     <td data-label="Type">
                         <span class="category-badge">${property.category === 'id' ? 'ID Card' : 'Other'}</span><br>
                         <small>${property.type}</small>
@@ -4183,7 +4187,7 @@ async function logoutAdmin() {
             
             tableHTML += `
                 <tr>
-                    <td data-label="Image"><img src="${property.image}" alt="${property.type}" class="property-image-small"></td>
+                    <td data-label="Image"><img src="${property.image}" alt="${property.type}" class="property-image-small" loading="lazy" decoding="async" width="42" height="42"></td>
                     <td data-label="Type">
                         <span class="category-badge">${property.category === 'id' ? 'ID Card' : 'Other'}</span><br>
                         <small>${property.type}</small>
@@ -4245,7 +4249,7 @@ async function logoutAdmin() {
             
             tableHTML += `
                 <tr>
-                    <td data-label="Image"><img src="${property.image}" alt="${property.type}" class="property-image-small"></td>
+                    <td data-label="Image"><img src="${property.image}" alt="${property.type}" class="property-image-small" loading="lazy" decoding="async" width="42" height="42"></td>
                     <td data-label="Type">
                         <span class="category-badge">${property.category === 'id' ? 'ID Card' : 'Other'}</span><br>
                         <small>${property.type}</small>
