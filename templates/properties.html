@@ -1571,6 +1571,97 @@
     background: rgba(91, 140, 255, 0.2);
 }
 
+        /* Keep the owner inventory dense and scannable without shrinking text
+           to an unreadable size. Mobile rows become labeled compact cards. */
+        #adminPanel {
+            max-width: 1320px;
+            padding: 12px;
+        }
+
+        #adminPanel .admin-header {
+            padding: 12px 16px;
+            margin-bottom: 14px;
+            gap: 12px;
+        }
+
+        #adminPanel .admin-title { font-size: 1.15rem; }
+        #adminPanel .admin-actions { gap: 8px; }
+        #adminPanel .admin-btn { padding: 7px 10px; font-size: .78rem; }
+        #adminPanel .admin-stats {
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            gap: 10px;
+            margin-bottom: 16px;
+        }
+        #adminPanel .stat-card { padding: 14px; }
+        #adminPanel .stat-icon { font-size: 1.25rem; margin-bottom: 8px; }
+        #adminPanel .stat-number { font-size: 1.45rem; }
+        #adminPanel .stat-label { font-size: .76rem; }
+        #adminPanel .admin-tabs { gap: 6px; margin-bottom: 12px; padding-bottom: 7px; }
+        #adminPanel .admin-tab-btn { padding: 8px 12px; font-size: .8rem; }
+        #adminPanel .filter-section { gap: 7px; margin-bottom: 12px; }
+        #adminPanel .filter-btn, #adminPanel .search-input {
+            padding: 7px 10px;
+            font-size: .78rem;
+        }
+        #adminPanel .properties-table-container { padding: 10px; border-radius: 10px; }
+        #adminPanel .properties-table { min-width: 0; }
+        #adminPanel .properties-table th,
+        #adminPanel .properties-table td { padding: 8px 9px; font-size: .78rem; }
+        #adminPanel .property-image-small { width: 42px; height: 42px; border-radius: 6px; }
+        #adminPanel .category-badge { padding: 3px 7px; font-size: .68rem; }
+        #adminPanel .admin-action-btn { padding: 5px 7px; font-size: .7rem; }
+
+        @media (max-width: 760px) {
+            #adminPanel { padding: 8px; }
+            #adminPanel .admin-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+            #adminPanel .admin-header { align-items: stretch; }
+            #adminPanel .admin-actions { justify-content: center; flex-wrap: wrap; }
+            #adminPanel .admin-tabs { flex-direction: row; overflow-x: auto; flex-wrap: nowrap; }
+            #adminPanel .admin-tab-btn { width: auto; flex: 0 0 auto; }
+            #adminPanel .filter-section { flex-direction: row; align-items: center; }
+            #adminPanel .search-input { flex: 1 1 100%; min-width: 0; }
+            #adminPanel .properties-table-container { overflow: visible; padding: 7px; }
+            #adminPanel .properties-table,
+            #adminPanel .properties-table tbody,
+            #adminPanel .properties-table tr,
+            #adminPanel .properties-table td { display: block; width: 100%; }
+            #adminPanel .properties-table thead { display: none; }
+            #adminPanel .properties-table tbody { display: grid; gap: 8px; }
+            #adminPanel .properties-table tr {
+                display: grid;
+                grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+                gap: 3px 8px;
+                padding: 8px;
+                border: 1px solid rgba(91, 140, 255, .18);
+                border-radius: 9px;
+                background: rgba(12, 16, 36, .45);
+            }
+            #adminPanel .properties-table td {
+                display: flex;
+                align-items: flex-start;
+                gap: 5px;
+                min-width: 0;
+                padding: 4px;
+                border: 0;
+                overflow-wrap: anywhere;
+                font-size: .74rem;
+            }
+            #adminPanel .properties-table td::before {
+                content: attr(data-label);
+                flex: 0 0 auto;
+                color: var(--muted);
+                font-size: .64rem;
+                font-weight: 700;
+                text-transform: uppercase;
+            }
+            #adminPanel .properties-table td[data-label="Image"]::before { display: none; }
+            #adminPanel .properties-table td[data-label="Image"] { grid-row: span 2; width: auto; }
+            #adminPanel .properties-table td[data-label="Details"],
+            #adminPanel .properties-table td[data-label="Actions"] { grid-column: 1 / -1; }
+            #adminPanel .properties-table td[data-label="Actions"] { justify-content: flex-end; }
+            #adminPanel .action-buttons { flex-wrap: wrap; gap: 5px; }
+        }
+
 
         
         /* Responsive Design */
@@ -2475,17 +2566,22 @@ function goBackToMainDashboard() {
         if (!property) {
             return null;
         }
+        const rawCategory = String(property.category || '').trim().toLowerCase();
+        const rawType = String(property.property_type || '').trim();
+        const isIdCard = rawCategory === 'id' || /\b(?:id|identity)\s*card\b/i.test(rawType) || Boolean(property.registration_number);
+        const isClaimed = String(property.status || '').trim().toLowerCase() === 'claimed'
+            || Boolean(property.claimed_at || property.claimant_name);
         return {
             id: property.id,
-            category: property.category === 'id' ? 'id' : 'other',
-            image: property.image_url || 'https://images.unsplash.com/photo-1545235617-9465d2a55698?ixlib=rb-4.0.3&ixid=M3wxMjA3fDB8MHxwaG90by1wYWdlfHx8fGVufDB8fHx8fA%3D%3D&auto=format&fit=crop&w=2080&q=80',
+            category: isIdCard ? 'id' : 'other',
+            image: property.image_url || "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='320' height='180' viewBox='0 0 320 180'%3E%3Crect width='320' height='180' fill='%231b1f3d'/%3E%3Cpath d='M110 105l30-32 20 21 17-16 34 37H110z' fill='%235b8cff' opacity='.55'/%3E%3Ccircle cx='130' cy='59' r='12' fill='%235b8cff' opacity='.55'/%3E%3C/svg%3E",
             name: property.item_name || '',
             regNumber: property.registration_number || '',
             description: property.description || '',
             location: property.location || '',
             date: property.date_found ? String(property.date_found).slice(0, 10) : '',
-            status: property.status || 'unclaimed',
-            type: property.property_type || (property.category === 'id' ? 'ID Card' : 'Other Property'),
+            status: isClaimed ? 'claimed' : 'unclaimed',
+            type: rawType || (isIdCard ? 'ID Card' : 'Other Property'),
             finderContact: property.contact_info || '',
             claimantName: property.claimant_name || '',
             claimantContact: property.claimant_contact || '',
@@ -2758,15 +2854,14 @@ document.addEventListener('visibilitychange', function() {
             const result = await response.json().catch(() => ({}));
             if (!response.ok || result.success === false) return;
 
-            const newProps = Array.isArray(result.data)
-                ? result.data.map(mapApiPropertyToFrontend).filter(Boolean)
-                : [];
+            const newProps = (await fetchAllPropertiesFromApi()).map(mapApiPropertyToFrontend).filter(Boolean);
 
             if (JSON.stringify(newProps) !== JSON.stringify(properties)) {
                 properties = newProps;
                 updatePropertiesCount();
                 updateStats();
                 loadGallery();
+                if (document.getElementById('adminPanel')?.classList.contains('active')) loadAdminProperties();
                 showMessage('Properties updated from database', 'success');
             }
         } catch (e) {
@@ -2779,24 +2874,47 @@ document.addEventListener('visibilitychange', function() {
     // Load properties from API
     async function loadProperties() {
         try {
-            const response = await fetch(`${API_BASE_URL}/properties/`, { cache: 'no-store' });
-            const result = await response.json();
-            if (!response.ok || !result.success) {
-                throw new Error(result.error || `HTTP ${response.status}`);
-            }
-
-            properties = Array.isArray(result.data)
-                ? result.data.map(mapApiPropertyToFrontend).filter(Boolean)
-                : [];
+            properties = (await fetchAllPropertiesFromApi()).map(mapApiPropertyToFrontend).filter(Boolean);
 
             updatePropertiesCount();
             loadGallery();
+            if (document.getElementById('adminPanel')?.classList.contains('active')) loadAdminProperties();
+            return true;
         } catch (e) {
             console.error('Error loading properties from database:', e);
             showMessage('Error loading properties data', 'error');
-            properties = [];
+            // Preserve the last successfully loaded records if refresh fails.
             loadGallery();
+            if (document.getElementById('adminPanel')?.classList.contains('active')) loadAdminProperties();
+            return false;
         }
+    }
+
+    async function fetchPropertiesPage(pageNumber) {
+        const response = await fetch(`${API_BASE_URL}/properties/?page=${pageNumber}&page_size=100`, {
+            cache: 'no-store',
+            headers: { 'Accept': 'application/json' },
+        });
+        const result = await response.json();
+        if (!response.ok || !result.success || !Array.isArray(result.data)) {
+            throw new Error(result.error || `HTTP ${response.status}`);
+        }
+        return result;
+    }
+
+    async function fetchAllPropertiesFromApi() {
+        const firstPage = await fetchPropertiesPage(1);
+        const allRecords = [...firstPage.data];
+        const totalPages = Math.max(1, Number(firstPage.meta?.total_pages) || 1);
+        for (let startPage = 2; startPage <= totalPages; startPage += 4) {
+            const pageNumbers = Array.from(
+                { length: Math.min(4, totalPages - startPage + 1) },
+                (_, index) => startPage + index,
+            );
+            const pages = await Promise.all(pageNumbers.map(fetchPropertiesPage));
+            pages.forEach(page => allRecords.push(...page.data));
+        }
+        return allRecords;
     }
 
     // Refresh UI after API-backed property changes
@@ -3815,9 +3933,9 @@ async function logoutAdmin() {
     }
     
     // Refresh admin data
-    function refreshAdminData() {
-        loadAdminProperties();
-        showMessage('Admin data refreshed successfully', 'success');
+    async function refreshAdminData() {
+        const refreshed = await loadProperties();
+        if (refreshed) showMessage('Properties refreshed from the server.', 'success');
     }
     
     // Switch admin tabs
@@ -3945,12 +4063,12 @@ async function logoutAdmin() {
             
             tableHTML += `
                 <tr>
-                    <td><img src="${property.image}" alt="${property.type}" class="property-image-small"></td>
-                    <td>
+            <td data-label="Image"><img src="${property.image}" alt="${property.type}" class="property-image-small"></td>
+                    <td data-label="Type">
                         <span class="category-badge">${property.category === 'id' ? 'ID Card' : 'Other'}</span><br>
                         <small>${property.type}</small>
                     </td>
-                    <td>
+                    <td data-label="Details">
                         ${property.category === 'id' ? 
                             `<strong>${property.name}</strong><br>
                              <small>Reg: ${property.regNumber}</small>` : 
@@ -3958,14 +4076,14 @@ async function logoutAdmin() {
                              <small>${property.description.substring(0, 50)}${property.description.length > 50 ? '...' : ''}</small>`
                         }
                     </td>
-                    <td>${property.location}</td>
-                    <td>${formattedDate}</td>
-                    <td>
+                    <td data-label="Location">${property.location}</td>
+                    <td data-label="Date">${formattedDate}</td>
+                    <td data-label="Status">
                         <span class="status-badge ${property.status === 'claimed' ? 'status-claimed' : 'status-unclaimed'}">
                             ${property.status === 'claimed' ? 'Claimed' : 'Unclaimed'}
                         </span>
                     </td>
-                    <td>
+                    <td data-label="Actions">
                         <div class="action-buttons">
                             <button class="admin-action-btn view" onclick="viewAdminPropertyDetails(${property.id})">
                                 <i class="fas fa-eye"></i> View
@@ -4006,12 +4124,12 @@ async function logoutAdmin() {
             
             tableHTML += `
                 <tr>
-                    <td><img src="${property.image}" alt="${property.type}" class="property-image-small"></td>
-                    <td>
+                    <td data-label="Image"><img src="${property.image}" alt="${property.type}" class="property-image-small"></td>
+                    <td data-label="Type">
                         <span class="category-badge">${property.category === 'id' ? 'ID Card' : 'Other'}</span><br>
                         <small>${property.type}</small>
                     </td>
-                    <td>
+                    <td data-label="Details">
                         ${property.category === 'id' ? 
                             `<strong>${property.name}</strong><br>
                              <small>Reg: ${property.regNumber}</small>` : 
@@ -4019,12 +4137,12 @@ async function logoutAdmin() {
                              <small>${property.description.substring(0, 50)}${property.description.length > 50 ? '...' : ''}</small>`
                         }
                     </td>
-                    <td>
+                    <td data-label="Claimant">
                         <strong>${property.claimantName || 'N/A'}</strong><br>
                         <small>${property.claimantContact || ''}</small>
                     </td>
-                    <td>${formattedClaimDate}</td>
-                    <td>
+                    <td data-label="Claim date">${formattedClaimDate}</td>
+                    <td data-label="Actions">
                         <div class="action-buttons">
                             <button class="admin-action-btn view" onclick="viewAdminPropertyDetails(${property.id})">
                                 <i class="fas fa-eye"></i> View
@@ -4065,12 +4183,12 @@ async function logoutAdmin() {
             
             tableHTML += `
                 <tr>
-                    <td><img src="${property.image}" alt="${property.type}" class="property-image-small"></td>
-                    <td>
+                    <td data-label="Image"><img src="${property.image}" alt="${property.type}" class="property-image-small"></td>
+                    <td data-label="Type">
                         <span class="category-badge">${property.category === 'id' ? 'ID Card' : 'Other'}</span><br>
                         <small>${property.type}</small>
                     </td>
-                    <td>
+                    <td data-label="Details">
                         ${property.category === 'id' ? 
                             `<strong>${property.name}</strong><br>
                              <small>Reg: ${property.regNumber}</small>` : 
@@ -4078,9 +4196,9 @@ async function logoutAdmin() {
                              <small>${property.description.substring(0, 50)}${property.description.length > 50 ? '...' : ''}</small>`
                         }
                     </td>
-                    <td>${property.location}</td>
-                    <td>${formattedDate}</td>
-                    <td>
+                    <td data-label="Location">${property.location}</td>
+                    <td data-label="Date">${formattedDate}</td>
+                    <td data-label="Actions">
                         <div class="action-buttons">
                             <button class="admin-action-btn view" onclick="viewAdminPropertyDetails(${property.id})">
                                 <i class="fas fa-eye"></i> View
@@ -4127,12 +4245,12 @@ async function logoutAdmin() {
             
             tableHTML += `
                 <tr>
-                    <td><img src="${property.image}" alt="${property.type}" class="property-image-small"></td>
-                    <td>
+                    <td data-label="Image"><img src="${property.image}" alt="${property.type}" class="property-image-small"></td>
+                    <td data-label="Type">
                         <span class="category-badge">${property.category === 'id' ? 'ID Card' : 'Other'}</span><br>
                         <small>${property.type}</small>
                     </td>
-                    <td>
+                    <td data-label="Details">
                         ${property.category === 'id' ? 
                             `<strong>${property.name}</strong><br>
                              <small>Reg: ${property.regNumber}</small>` : 
@@ -4141,14 +4259,14 @@ async function logoutAdmin() {
                         }
                         <br><small style="color: var(--muted); font-size: 0.8rem;">${timeAgo}</small>
                     </td>
-                    <td>${property.location}</td>
-                    <td>${formattedDate}</td>
-                    <td>
+                    <td data-label="Location">${property.location}</td>
+                    <td data-label="Date">${formattedDate}</td>
+                    <td data-label="Status">
                         <span class="status-badge ${property.status === 'claimed' ? 'status-claimed' : 'status-unclaimed'}">
                             ${property.status === 'claimed' ? 'Claimed' : 'Unclaimed'}
                         </span>
                     </td>
-                    <td>
+                    <td data-label="Actions">
                         <div class="action-buttons">
                             <button class="admin-action-btn view" onclick="viewAdminPropertyDetails(${property.id})">
                                 <i class="fas fa-eye"></i> View

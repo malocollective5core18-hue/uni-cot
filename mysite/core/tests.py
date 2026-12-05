@@ -1678,6 +1678,22 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
         ]
         self.assertLess(initialization.index('checkAdminAccess();'), initialization.index('await loadProperties();'))
 
+    def test_properties_admin_refresh_uses_all_real_pages_and_normalizes_legacy_values(self):
+        properties = (settings.BASE_DIR / 'templates' / 'properties.html').read_text()
+        self.assertIn('fetchAllPropertiesFromApi()', properties)
+        self.assertIn('firstPage.meta?.total_pages', properties)
+        self.assertIn('page_size=100', properties)
+        self.assertIn("String(property.status || '').trim().toLowerCase() === 'claimed'", properties)
+        self.assertIn("|| Boolean(property.claimed_at || property.claimant_name)", properties)
+        self.assertIn("Boolean(property.registration_number)", properties)
+        self.assertIn("data:image/svg+xml", properties)
+        load_flow = properties[
+            properties.index('async function loadProperties()'):properties.index('// Refresh UI after API-backed property changes')
+        ]
+        self.assertIn("classList.contains('active')) loadAdminProperties()", load_flow)
+        self.assertIn('Preserve the last successfully loaded records if refresh fails.', load_flow)
+        self.assertIn('const refreshed = await loadProperties();', properties)
+
     def test_browser_local_demo_script_is_discoverable_by_collectstatic(self):
         found = finders.find('js/public-timetable-demo.js')
         self.assertEqual(
