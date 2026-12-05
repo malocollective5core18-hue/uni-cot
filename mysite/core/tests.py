@@ -1622,9 +1622,22 @@ class CompanyShowcaseTemplateTests(TestCase):
 
 
 class TenantLivePollingTemplateTests(SimpleTestCase):
+    def test_properties_page_receives_server_validated_owner_session_state(self):
+        request = RequestFactory().get('/t/example/2/ABCDEFGHIJKLMNOPQRST/properties/?admin=direct')
+        request.tenant = SimpleNamespace(schema_name='tenant_example', subdomain='example', id=2, tenant_key='ABCDEFGHIJKLMNOPQRST')
+        with patch('core.views._tenant_base_path', return_value='/t/example/2/ABCDEFGHIJKLMNOPQRST'), patch(
+            'service.views._has_owner_admin_access', return_value=True,
+        ), patch('core.views.render', return_value=HttpResponse('ok')) as render:
+            views.properties(request)
+        context = render.call_args.args[2]
+        self.assertTrue(context['owner_admin_authenticated'])
+        self.assertEqual(context['tenant_base_path'], '/t/example/2/ABCDEFGHIJKLMNOPQRST')
+
     def test_properties_direct_access_returns_through_owner_login_without_bypassing_gate(self):
         properties = (settings.BASE_DIR / 'templates' / 'properties.html').read_text()
         system = (settings.BASE_DIR / 'templates' / 'system_index.html').read_text()
+        self.assertIn('const OWNER_ADMIN_AUTHENTICATED_ON_LOAD = {{ owner_admin_authenticated|yesno:"true,false" }};', properties)
+        self.assertIn('if (!OWNER_ADMIN_AUTHENTICATED_ON_LOAD) await refreshOwnerAdminSession(true);', properties)
         self.assertIn("returnUrl.searchParams.set('adminTarget', 'properties')", properties)
         self.assertIn("params.get('adminTarget') !== 'properties'", system)
         self.assertIn("getAdminTargetUrl('properties')", system)

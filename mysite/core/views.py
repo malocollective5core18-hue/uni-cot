@@ -645,8 +645,14 @@ def groups(request, *args, **kwargs):
 
 @ensure_csrf_cookie
 def properties(request, *args, **kwargs):
+    tenant = getattr(request, 'tenant', None)
+    owner_admin_authenticated = False
+    if tenant and getattr(tenant, 'schema_name', None) not in (None, '', 'public'):
+        from service.views import _has_owner_admin_access
+        owner_admin_authenticated = _has_owner_admin_access(request, tenant)
     return render(request, 'properties.html', {
         'tenant_base_path': _tenant_base_path(request),
+        'owner_admin_authenticated': owner_admin_authenticated,
     })
 
 

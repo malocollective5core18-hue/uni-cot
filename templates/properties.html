@@ -2425,7 +2425,8 @@ function goBackToMainDashboard() {
     const INDEX_URL = TENANT_BASE_PATH ? `${TENANT_BASE_PATH}/system/` : "/system/";
     const API_BASE_URL = TENANT_BASE_PATH ? `${TENANT_BASE_PATH}/api` : '/api';
     const OWNER_ADMIN_API_BASE_URL = TENANT_BASE_PATH ? `${TENANT_BASE_PATH}/api` : '/service/api';
-    let ownerAdminSessionState = { authenticated: false, owner: null, tenant: null };
+    const OWNER_ADMIN_AUTHENTICATED_ON_LOAD = {{ owner_admin_authenticated|yesno:"true,false" }};
+    let ownerAdminSessionState = { authenticated: OWNER_ADMIN_AUTHENTICATED_ON_LOAD, owner: null, tenant: null };
 
     function apiUrl(path) {
         return path.startsWith('/api/') ? `${API_BASE_URL}${path.slice(4)}` : path;
@@ -2660,7 +2661,7 @@ function updateBackButtonText() {
 
     // Initialize page
     document.addEventListener('DOMContentLoaded', async function() {
-        await refreshOwnerAdminSession(true);
+        if (!OWNER_ADMIN_AUTHENTICATED_ON_LOAD) await refreshOwnerAdminSession(true);
         await loadProperties();
         updateStats();
 
