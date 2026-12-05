@@ -1622,6 +1622,16 @@ class CompanyShowcaseTemplateTests(TestCase):
 
 
 class TenantLivePollingTemplateTests(SimpleTestCase):
+    def test_slider_image_edits_do_not_require_a_replacement_upload(self):
+        source = (settings.BASE_DIR / 'templates' / 'system_index.html').read_text()
+        edit_flow = source[source.index('async function updateImage()'):source.index('function renderActiveImages()')]
+        edit_form = source[source.index('function editImage(imageId)'):source.index('async function cancelImage(imageId)')]
+        reset_flow = source[source.index('function resetImageForm()'):source.index('function renderActiveImages()')]
+        self.assertIn("uploadInput.required = false", edit_form)
+        self.assertIn("imageUploadHint').textContent = 'Optional", edit_form)
+        self.assertIn("imageToEdit.cloudinary_url", edit_flow)
+        self.assertIn("document.getElementById('imageUpload').required = true", reset_flow)
+
     def test_properties_page_receives_server_validated_owner_session_state(self):
         request = RequestFactory().get('/t/example/2/ABCDEFGHIJKLMNOPQRST/properties/?admin=direct')
         request.tenant = SimpleNamespace(schema_name='tenant_example', subdomain='example', id=2, tenant_key='ABCDEFGHIJKLMNOPQRST')

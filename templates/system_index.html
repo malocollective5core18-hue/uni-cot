@@ -5546,7 +5546,7 @@ body.timetable-print-active>#timetableDashboardSection{display:flex!important;fl
             <div class="form-group">
               <label class="form-label">Upload Image</label>
               <input type="file" class="form-input" id="imageUpload" accept="image/*" required style="padding: 8px;">
-              <small style="color: var(--muted); font-size: 0.85rem;">Recommended size: 800x450px or similar aspect ratio</small>
+              <small id="imageUploadHint" style="color: var(--muted); font-size: 0.85rem;">Required for new images. Recommended size: 800x450px or similar aspect ratio</small>
               <div id="imagePreview" style="margin-top: 10px; display: none;">
                 <img id="previewImage" style="max-width: 200px; max-height: 150px; border-radius: 8px;">
               </div>
@@ -12589,6 +12589,8 @@ function resetImageForm() {
   document.getElementById('imageCategory').value = '';
   document.getElementById('imageTargetUrl').value = '';
   document.getElementById('imageUpload').value = '';
+  document.getElementById('imageUpload').required = true;
+  document.getElementById('imageUploadHint').textContent = 'Required for new images. Recommended size: 800x450px or similar aspect ratio';
   document.getElementById('imageVisibility').value = 'forever';
   document.getElementById('imageDays').value = '';
   document.getElementById('imageEndDate').value = '';
@@ -12722,6 +12724,10 @@ function editImage(imageId) {
   if (!image) return;
   
   imageToEdit = image;
+  const uploadInput = document.getElementById('imageUpload');
+  uploadInput.required = false;
+  uploadInput.value = '';
+  document.getElementById('imageUploadHint').textContent = 'Optional: choose a replacement image, or leave empty to keep the current image.';
   
   document.getElementById('imageTitle').value = image.title;
   document.getElementById('imageDescription').value = image.description;
@@ -12747,8 +12753,9 @@ function editImage(imageId) {
     document.getElementById('imageVisibility').value = 'forever';
   }
   
-  if (image.imageData) {
-    document.getElementById('previewImage').src = image.imageData;
+  const currentImageUrl = image.imageData || image.cloudinary_url || image.image_url || '';
+  if (currentImageUrl) {
+    document.getElementById('previewImage').src = currentImageUrl;
     document.getElementById('imagePreview').style.display = 'block';
   }
   
