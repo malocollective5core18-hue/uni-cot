@@ -7493,6 +7493,22 @@ async function logoutAdmin() {
 
 async function initializeTenantOwnerSystemGate() {
   await refreshOwnerAdminSession(OWNER_ADMIN_AUTHENTICATED_ON_LOAD);
+  const params = new URLSearchParams(window.location.search);
+  if (params.get('adminTarget') !== 'properties') return;
+  pendingAdminTarget = 'properties';
+
+  if (ownerAdminSessionState.authenticated === true) {
+    const targetUrl = getAdminTargetUrl('properties');
+    pendingAdminTarget = null;
+    navigateWithLoader(targetUrl, 'Opening Properties Admin Panel...', 'Owner session verified');
+    return;
+  }
+
+  if (adminLoginVisible) {
+    openAdminEntry();
+    return;
+  }
+  showTemporaryMessage('Tap the 0 in RING-0 five times to unlock admin access, then sign in to continue to Properties.', 'warning');
 }
 
 document.addEventListener('DOMContentLoaded', function() {

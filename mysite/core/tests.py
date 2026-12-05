@@ -1622,6 +1622,15 @@ class CompanyShowcaseTemplateTests(TestCase):
 
 
 class TenantLivePollingTemplateTests(SimpleTestCase):
+    def test_properties_direct_access_returns_through_owner_login_without_bypassing_gate(self):
+        properties = (settings.BASE_DIR / 'templates' / 'properties.html').read_text()
+        system = (settings.BASE_DIR / 'templates' / 'system_index.html').read_text()
+        self.assertIn("returnUrl.searchParams.set('adminTarget', 'properties')", properties)
+        self.assertIn("params.get('adminTarget') !== 'properties'", system)
+        self.assertIn("getAdminTargetUrl('properties')", system)
+        self.assertIn('Tap the 0 in RING-0 five times', system)
+        self.assertIn('await refreshOwnerAdminSession(OWNER_ADMIN_AUTHENTICATED_ON_LOAD)', system)
+
     def test_browser_local_demo_script_is_discoverable_by_collectstatic(self):
         found = finders.find('js/public-timetable-demo.js')
         self.assertEqual(

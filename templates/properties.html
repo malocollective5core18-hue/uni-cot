@@ -2616,8 +2616,10 @@ function checkAdminAccess() {
                     updateBackButtonText();
                     showMessage('Welcome to Admin Panel!', 'success');
                 } else {
-                    showMessage('Please login through the main admin panel first', 'info');
-                    navigateWithLoader(INDEX_URL, 'Returning...');
+                    showMessage('Owner login is required. Complete the five-zero admin gate and sign in to continue.', 'info');
+                    const returnUrl = new URL(INDEX_URL, window.location.origin);
+                    returnUrl.searchParams.set('adminTarget', 'properties');
+                    navigateWithLoader(returnUrl.pathname + returnUrl.search, 'Opening admin sign-in...');
                 }
             }, 300);
         }
