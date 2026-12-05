@@ -1631,6 +1631,9 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
         self.assertIn('Tap the 0 in RING-0 five times', system)
         self.assertIn('await refreshOwnerAdminSession(OWNER_ADMIN_AUTHENTICATED_ON_LOAD)', system)
         self.assertIn('openAdminDashboardDirect();', system[system.index('async function initializeTenantOwnerSystemGate'):])
+        login_flow = system[system.index('async function submitAdminLogin'):system.index('// Debug function to check email status')]
+        self.assertIn('openAdminDashboardDirect();', login_flow)
+        self.assertNotIn("getAdminTargetUrl('system'", login_flow)
 
     def test_browser_local_demo_script_is_discoverable_by_collectstatic(self):
         found = finders.find('js/public-timetable-demo.js')

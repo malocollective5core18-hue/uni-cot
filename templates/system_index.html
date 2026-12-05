@@ -6574,9 +6574,8 @@ async function submitAdminLogin() {
         navigateWithLoader(targetUrl, 'Opening admin page...', 'Redirecting to admin page');
         return;
       }
-      const targetUrl = getAdminTargetUrl('system', tenantPrefix);
-      showTemporaryMessage('Admin access granted. Opening your tenant dashboard...', 'success');
-      navigateWithLoader(targetUrl, 'Opening your dashboard...', 'Redirecting to your tenant');
+      showTemporaryMessage('Admin access granted. Opening your dashboard...', 'success');
+      openAdminDashboardDirect();
     } else {
       const message = result.error || 'Login failed. Check your credentials.';
       
