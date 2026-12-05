@@ -6192,7 +6192,15 @@ async function handleExternalTablesAdminAccess() {
 }
 
 async function handleAdminPanelDirectAccess() {
-  await handleAdminTarget('properties', 'properties');
+  // Let the tenant-scoped Properties view make the authoritative session
+  // decision. A browser-side session preflight can fail transiently and strand
+  // an already authenticated owner on the public page.
+  pendingAdminTarget = null;
+  navigateWithLoader(
+    getAdminTargetUrl('properties'),
+    'Opening properties admin...',
+    'Verifying owner access'
+  );
 }
 
 

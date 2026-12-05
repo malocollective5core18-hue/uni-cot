@@ -2661,6 +2661,9 @@ function updateBackButtonText() {
 
     // Initialize page
     document.addEventListener('DOMContentLoaded', async function() {
+        // Start the protected-panel handoff before public gallery loading. A
+        // slow properties request must not hold up an authenticated owner.
+        checkAdminAccess();
         if (!OWNER_ADMIN_AUTHENTICATED_ON_LOAD) await refreshOwnerAdminSession(true);
         await loadProperties();
         updateStats();
@@ -2676,9 +2679,6 @@ function updateBackButtonText() {
 
         // Check for updates every 3 seconds only while visible
         startAdminUpdatesPolling();
-
-        // Check for direct admin access from URL (this will show login modal if admin access requested)
-        checkAdminAccess();
 
 function startAdminUpdatesPolling() {
     if (propertiesTenantLiveStarted || !window.TenantLive) return;

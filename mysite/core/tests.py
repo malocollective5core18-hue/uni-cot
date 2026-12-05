@@ -1658,6 +1658,26 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
         self.assertIn('openAdminDashboardDirect();', login_flow)
         self.assertNotIn("getAdminTargetUrl('system'", login_flow)
 
+    def test_properties_direct_access_uses_server_session_check_not_client_preflight(self):
+        system = (settings.BASE_DIR / 'templates' / 'system_index.html').read_text()
+        direct_access = system[
+            system.index('async function handleAdminPanelDirectAccess'):system.index('function unlockAdminLogin')
+        ]
+        self.assertIn("getAdminTargetUrl('properties')", direct_access)
+        self.assertIn("'Verifying owner access'", direct_access)
+        self.assertNotIn('hasOwnerAdminSession', direct_access)
+
+        properties = (settings.BASE_DIR / 'templates' / 'properties.html').read_text()
+        admin_check = properties[
+            properties.index('function checkAdminAccess'):properties.index('function updateBackButtonText')
+        ]
+        self.assertIn('if (await hasOwnerAdminSession()) {', admin_check)
+        initialization = properties[
+            properties.index("document.addEventListener('DOMContentLoaded', async function()", properties.index('function checkAdminAccess')):
+            properties.index('function startAdminUpdatesPolling')
+        ]
+        self.assertLess(initialization.index('checkAdminAccess();'), initialization.index('await loadProperties();'))
+
     def test_browser_local_demo_script_is_discoverable_by_collectstatic(self):
         found = finders.find('js/public-timetable-demo.js')
         self.assertEqual(

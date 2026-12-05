@@ -1,5 +1,14 @@
 # Remediation Log
 
+## Make Properties Direct Access rely on the tenant server session check (2026-12-05)
+
+- Finding: The Image Slider “Admin Panel (Direct Access)” button used a client-side owner-session preflight, and the Properties page deferred `checkAdminAccess()` until after awaiting the public properties fetch. A failed preflight diverted the owner to login, while a stalled gallery fetch prevented the protected-panel handoff from starting at all. Neither is needed because the tenant Properties view and its session endpoint already make the authoritative server-side decision.
+- Change: The direct-access button now navigates straight to the tenant-scoped Properties URL with `admin=direct`. Properties begins its existing server-backed session check before awaiting gallery loading and only reveals its admin panel when authorized; otherwise it returns through the existing tenant login/gate flow. The five-zero gate and server-side owner/tenant authorization are unchanged.
+- Files touched: `templates/system_index.html`, `templates/properties.html`, `mysite/core/tests.py`, `docs/REMEDIATION_LOG.md`.
+- Before/after evidence: Before, the button's handler awaited `hasOwnerAdminSession()` and had a failure branch that did not navigate; additionally, `checkAdminAccess()` appeared after `await loadProperties()`. After, the button always navigates to the scoped Properties route, and `checkAdminAccess()` begins before gallery loading while still gating `showAdminPanel()` on the session endpoint result. Added regression assertions for both ordering and delegation and retained existing return-target/five-zero assertions.
+- Verification: Node VM regression passed: clicking the extracted handler navigates to the tenant Properties URL, the access check starts before `await loadProperties()`, and the server-session gate remains. `python3 -m compileall -q .` and `git diff --check` passed. The focused Django tests and required Django checks (`check`, `check --deploy`, `makemigrations --check --dry-run`, and `test`) could not run because this environment's Python has no Django installed (`ModuleNotFoundError: No module named 'django'`). No browser session or production logs were available for an end-to-end reproduction.
+- Remaining risk: Browser and production behavior cannot be confirmed from source-only validation; this changes the client handoff to trust the existing server-side gate without weakening it.
+
 ## Preserve Properties Admin destination through owner authentication (2026-12-05)
 
 - Follow-up finding: The Properties page still relied on a client-side session API fetch after the server had already processed the tenant request. When that second check failed, a logged-in owner was left viewing the normal Properties interface.
