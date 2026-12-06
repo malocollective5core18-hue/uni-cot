@@ -462,7 +462,11 @@ class OwnerCourseCatalogueEndpointFailureTests(SimpleTestCase):
         match = resolve(request.path_info)
 
         state_row = SimpleNamespace(
-            state={'configured_course': {'cohort': 'CICT (140)', 'code': 'ITT 05108', 'title': course['title']}},
+            state={'configured_course': {
+                'cohort': 'CICT (140)', 'code': 'ITT 05108', 'title': course['title'],
+                'source_version': 12, 'institution_title': 'BCIT', 'source_label': 'students.xlsx',
+                'default_schedules': [{'id': 'private-reset-baseline'}],
+            }},
             revision=3,
         )
         query_wrapper, queries = capture_queries()
@@ -477,6 +481,7 @@ class OwnerCourseCatalogueEndpointFailureTests(SimpleTestCase):
         payload = json.loads(response.content)
         self.assertEqual(payload['courses'][0]['code'], 'ITT 05108')
         self.assertEqual(payload['configured_course']['cohort'], 'CICT (140)')
+        self.assertNotIn('default_schedules', payload['configured_course'])
         access.assert_called_once_with(request, tenant)
         state_filter.assert_called_once_with(pk=1)
         self.assertEqual(queries, [])
@@ -1837,7 +1842,7 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
         self.assertIn('X-Request-ID', (settings.BASE_DIR / 'mysite/core/views.py').read_text())
         self.assertIn('.fc-upload-status.is-success', founder)
         self.assertIn('.fc-upload-status.is-error', founder)
-        self.assertIn('Configure academic timetable', owner)
+        self.assertIn('Academic timetable', owner)
 
         timetable_content = (templates / 'timetable/_content.html').read_text()
         self.assertNotIn('openCourseCatalogueBtn', timetable_content)
@@ -1939,7 +1944,7 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
 
         functions = '\n'.join(extract_function(name) for name in (
             'splitCodeAndTitle', 'timetableDayName', 'parseNitExcelWorkbook',
-            'resetCohortIdentity', 'selectConfiguredSchedulesForReset',
+            'resetCohortIdentity', 'selectConfiguredSchedulesForReset', 'configuredTimetableBaseline',
         ))
         reset_handler = source[source.index("resetBtn.addEventListener('click'"):source.index("const printTimetableBtn")]
         self.assertIn('schedules = parsed.schedules;', reset_handler)
@@ -1992,6 +1997,12 @@ const configuredModuleSchedules = selectConfiguredSchedulesForReset(parsed.sched
 });
 assert.equal(configuredModuleSchedules.length, 1);
 assert.throws(() => selectConfiguredSchedulesForReset(parsed.schedules, { cohort: 'UNKNOWN' }), /no unique match/i);
+const savedDefaults = configuredCohortSchedules.map(item => ({ ...item, duration: 2 }));
+const resetDefaults = configuredTimetableBaseline({ default_schedules: savedDefaults });
+assert.deepEqual(resetDefaults, savedDefaults);
+resetDefaults[0].venue = 'Edited after publication';
+assert.notEqual(savedDefaults[0].venue, 'Edited after publication');
+assert.equal(configuredTimetableBaseline({ default_schedules: [] }), null);
 console.log('multi-cohort footer parsing passed');
 '''
         result = subprocess.run(
@@ -3575,9 +3586,15 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertTrue(json.loads(response.content)['published'])
         self.assertEqual(saved.revision, 2)
-        self.assertEqual(saved.state['configured_course'], {
-            'cohort': 'CICT (65)', 'code': 'BCIT 08101', 'title': 'Introduction to Computing',
-        })
+        configured = saved.state['configured_course']
+        self.assertEqual(
+            {key: configured[key] for key in ('cohort', 'code', 'title')},
+            {'cohort': 'CICT (65)', 'code': 'BCIT 08101', 'title': 'Introduction to Computing'},
+        )
+        self.assertEqual(configured['source_version'], 6)
+        self.assertEqual(configured['institution_title'], 'NATIONAL INSTITUTE OF TRANSPORT')
+        self.assertEqual(configured['source_label'], 'students.xlsx')
+        self.assertEqual(configured['default_schedules'], indexed['courses'][0]['schedules'])
         self.assertEqual(saved.state['schedules'][0]['cohort'], 'CICT (65)')
         self.assertEqual(len(saved.state['schedules']), 1)
 
@@ -3627,6 +3644,10 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
         self.assertEqual(saved.revision, 1)
         self.assertEqual(len(saved.state['configured_course']['modules']), 2)
         self.assertEqual(len(saved.state['schedules']), 2)
+        self.assertEqual(saved.state['configured_course']['source_version'], 6)
+        self.assertEqual(saved.state['configured_course']['default_schedules'], [
+            schedule for course in indexed['courses'] for schedule in course['schedules']
+        ])
 
     def test_owner_course_catalogue_failures_return_unique_error_ids(self):
         errors = []
@@ -3713,6 +3734,14 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
         configured_course = {
             'cohort': 'BAE (54)',
             'modules': [{'code': 'AEU 08101', 'title': 'Architecture'}],
+            'source_version': 1,
+            'institution_title': 'NIT',
+            'source_label': 'students.xlsx',
+            'default_schedules': [{
+                'id': 'lesson-monday-0800', 'cohort': 'BAE (54)', 'code': 'AEU 08101',
+                'title': 'Architecture', 'lecturer': 'Dr Example', 'venue': 'Room 1',
+                'day': 'Tuesday', 'startSlot': 3, 'duration': 2,
+            }],
         }
         with schema_context(self.tenant.schema_name):
             state_row = TenantTimetableState.objects.get(pk=1)
@@ -3764,6 +3793,8 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
         self.assertEqual(member_data['data']['schedules'][0]['venue'], 'Room 2')
         self.assertEqual({item['cohort'] for item in member_data['data']['schedules']}, {'BAE (54)'})
         self.assertEqual(member_data['data']['venues'], ['Room 2'])
+        self.assertNotIn('default_schedules', member_data['data']['configured_course'])
+        self.assertNotIn('source_version', member_data['data']['configured_course'])
 
         public_request = RequestFactory().get('/api/timetable/state/')
         public_request.tenant = SimpleNamespace(schema_name='public')

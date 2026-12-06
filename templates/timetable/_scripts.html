@@ -501,6 +501,13 @@ window.UniCotTimetable = (() => {
         return schedules;
       }
 
+      function configuredTimetableBaseline(configuredCourse) {
+        if (!configuredCourse || typeof configuredCourse !== 'object'
+          || !Array.isArray(configuredCourse.default_schedules)
+          || !configuredCourse.default_schedules.length) return null;
+        return JSON.parse(JSON.stringify(configuredCourse.default_schedules));
+      }
+
       function overlayPermanentTimetableSwaps(uploadedSchedules, savedSchedules) {
         const permanent = savedSchedules.filter(item => !item.temp && item.swapType === 'permanent');
         const used = new Set();
@@ -1990,16 +1997,27 @@ window.UniCotTimetable = (() => {
               configuredCohort = configuredCourse?.cohort
                 || payload.data?.cohort
                 || (Array.isArray(payload.data?.schedules) && payload.data.schedules.length ? configuredCohort : '');
-              const sourceResponse = await fetch(payload.source.url, { credentials: 'same-origin', cache: 'no-store' });
-              if (!sourceResponse.ok) throw await timetableResponseError(sourceResponse, 'The uploaded timetable could not be downloaded for reset.');
-              const workbook = XLSX.read(new Uint8Array(await sourceResponse.arrayBuffer()), { type: 'array' });
-              const parsed = parseNitExcelWorkbook(workbook, payload.source.student_sheet_name || '');
-              schedules = parsed.schedules;
-              title = parsed.institutionTitle;
-              label = payload.source.filename || 'Founder timetable';
-              venues = parsed.venues || [];
               sourceVersion = Number(payload.source_version || 0);
               stateRevision = Number(payload.revision || 0);
+              const baseline = configuredTimetableBaseline(configuredCourse);
+              if (baseline) {
+                if (Number(configuredCourse.source_version || 0) !== sourceVersion) {
+                  throw new Error('The uploaded workbook changed after this timetable was configured. Review and publish the course again before resetting. Nothing was changed.');
+                }
+                schedules = baseline;
+                title = configuredCourse.institution_title || payload.data?.institutionTitle || '';
+                label = configuredCourse.source_label || payload.data?.sourceLabel || payload.source.filename || 'Founder timetable';
+                venues = Array.from(new Set(baseline.map(item => String(item.venue || '').trim()).filter(Boolean)));
+              } else {
+                const sourceResponse = await fetch(payload.source.url, { credentials: 'same-origin', cache: 'no-store' });
+                if (!sourceResponse.ok) throw await timetableResponseError(sourceResponse, 'The uploaded timetable could not be downloaded for reset.');
+                const workbook = XLSX.read(new Uint8Array(await sourceResponse.arrayBuffer()), { type: 'array' });
+                const parsed = parseNitExcelWorkbook(workbook, payload.source.student_sheet_name || '');
+                schedules = parsed.schedules;
+                title = parsed.institutionTitle;
+                label = payload.source.filename || 'Founder timetable';
+                venues = parsed.venues || [];
+              }
             }
             schedules = selectConfiguredSchedulesForReset(schedules, configuredCourse, configuredCohort);
             const selectedSourceCohort = schedules[0].cohort;

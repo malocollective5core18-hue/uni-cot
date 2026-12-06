@@ -1137,6 +1137,11 @@ def _api_owner_timetable_catalogue(request):
             'code': first_schedule.get('code', ''),
             'title': first_schedule.get('title', ''),
         }
+    if isinstance(selected, dict):
+        selected = {
+            key: value for key, value in selected.items()
+            if key not in {'default_schedules', 'source_version', 'institution_title', 'source_label'}
+        }
     if diagnostic_context is not None:
         diagnostic_context['stage'] = 'response_serialization'
     response = JsonResponse({
@@ -1342,6 +1347,16 @@ def api_owner_timetable_configuration(request, *args, **kwargs):
                 'cohort': selected_courses[0]['cohort'],
                 'code': selected_courses[0]['code'],
                 'title': selected_courses[0]['title'],
+                # Keep the owner's published workbook-derived structure as the
+                # reset baseline. The editable state can change independently.
+                'source_version': source_version,
+                'institution_title': str(indexed.get('institution_title') or '')[:255],
+                'source_label': str(source['filename'] or 'Founder timetable')[:255],
+                'default_schedules': [
+                    dict(schedule)
+                    for selected_item in selected_courses
+                    for schedule in selected_item['schedules']
+                ],
             }
             if cohort_only_selection:
                 configured_course['modules'] = [
@@ -1502,6 +1517,12 @@ def api_timetable_state(request, *args, **kwargs):
                         for schedule in reader_state['schedules']
                         if schedule.get('venue')
                     })
+                    configured_course = reader_state.get('configured_course')
+                    if isinstance(configured_course, dict):
+                        reader_state['configured_course'] = {
+                            key: value for key, value in configured_course.items()
+                            if key not in {'default_schedules', 'source_version', 'institution_title', 'source_label'}
+                        }
                     response_data = reader_state
         response_data = {
             'success': True,
