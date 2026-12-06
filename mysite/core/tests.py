@@ -1920,7 +1920,7 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
         self.assertIn("classList.add('timetable-section-open')", source)
         self.assertIn("classList.remove('timetable-section-open'", source)
 
-    def test_timetable_reset_restores_all_uploaded_cohorts(self):
+    def test_timetable_reset_matches_cohort_format_safely(self):
         node = shutil.which('node')
         if not node:
             self.skipTest('Node.js is required to execute timetable cohort matching.')
@@ -1938,31 +1938,29 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
             self.fail(f'Could not extract {name}()')
 
         functions = '\n'.join(extract_function(name) for name in (
-            'resetCohortIdentity', 'resetCohortLabel', 'selectResetCohort',
+            'resetCohortIdentity', 'resetCohortLabel', 'selectUploadedCohortsForReset',
         ))
-        reset_handler = source[source.index("resetBtn.addEventListener('click'"):source.index("const printTimetableBtn")]
-        self.assertIn('schedules = parsed.schedules;', reset_handler)
-        self.assertNotIn('selectUploadedCohortsForReset', reset_handler)
         harness = r'''
 const assert = require('node:assert/strict');
 '''
         scenario = r'''
-const sourceSchedules = [
-  { cohort: 'DCIT (75)', id: 1 },
-  { cohort: 'CICT(140)', id: 2 },
-  { cohort: 'BAE (54)', id: 3 },
-];
-assert.equal(selectResetCohort('DCIT (140)', sourceSchedules), 'DCIT (75)');
-assert.equal(selectResetCohort('CICT (140)', sourceSchedules), 'CICT(140)');
-assert.equal(selectResetCohort('HRT (40)', sourceSchedules), 'DCIT (75)');
-console.log('full timetable reset and cohort selection passed');
+const current = [{ cohort: 'CICT (140)' }, { cohort: 'DCIT (75)' }];
+const uploaded = [{ cohort: 'CICT(140)', id: 1 }, { cohort: 'DCIT (75)', id: 2 }, { cohort: 'BAE (54)', id: 3 }];
+assert.deepEqual(selectUploadedCohortsForReset(current, uploaded).map(item => item.id), [1, 2]);
+const revisedSize = [{ cohort: 'CICT (148)', id: 4 }];
+assert.deepEqual(selectUploadedCohortsForReset([{ cohort: 'CICT(140)' }], revisedSize), revisedSize);
+assert.throws(
+  () => selectUploadedCohortsForReset([{ cohort: 'CICT (149)' }], [{ cohort: 'CICT (140)' }, { cohort: 'CICT (148)' }]),
+  /no unique match/,
+);
+console.log('timetable reset cohort matching passed');
 '''
         result = subprocess.run(
             [node, '-e', harness + '\n' + functions + '\n' + scenario],
             capture_output=True, text=True, check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
-        self.assertIn('full timetable reset and cohort selection passed', result.stdout)
+        self.assertIn('cohort matching passed', result.stdout)
 
     def test_timetable_restore_action_reverts_temporary_and_permanent_pairs(self):
         node = shutil.which('node')
