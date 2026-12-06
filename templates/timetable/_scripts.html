@@ -472,6 +472,35 @@ window.UniCotTimetable = (() => {
           .replace(/[^A-Z0-9]/g, '');
       }
 
+      function selectConfiguredSchedulesForReset(uploadedSchedules, configuredCourse, fallbackCohort = '') {
+        const configured = configuredCourse && typeof configuredCourse === 'object' ? configuredCourse : {};
+        const selectedCohort = String(configured.cohort || fallbackCohort || '').trim();
+        if (!selectedCohort) {
+          throw new Error('Choose and save your class in the owner dashboard before resetting the timetable. Nothing was changed.');
+        }
+        const matchingCohorts = Array.from(new Set(uploadedSchedules
+          .map(item => String(item.cohort || '').trim())
+          .filter(cohort => resetCohortIdentity(cohort) === resetCohortIdentity(selectedCohort))));
+        if (matchingCohorts.length !== 1) {
+          throw new Error(`The uploaded timetable has no unique match for ${selectedCohort}. Nothing was reset.`);
+        }
+        const selectedSourceCohort = matchingCohorts[0];
+        let schedules = uploadedSchedules.filter(item => String(item.cohort || '').trim() === selectedSourceCohort);
+        const code = String(configured.code || '').trim();
+        const title = String(configured.title || '').trim();
+        if (Boolean(code) !== Boolean(title)) {
+          throw new Error('The saved course selection is incomplete. Nothing was reset.');
+        }
+        if (code && title) {
+          schedules = schedules.filter(item => resetCohortIdentity(item.code) === resetCohortIdentity(code)
+            && resetCohortIdentity(item.title) === resetCohortIdentity(title));
+        }
+        if (!schedules.length) {
+          throw new Error(`The uploaded timetable has no entries for the saved course ${selectedCohort}. Nothing was reset.`);
+        }
+        return schedules;
+      }
+
       function overlayPermanentTimetableSwaps(uploadedSchedules, savedSchedules) {
         const permanent = savedSchedules.filter(item => !item.temp && item.swapType === 'permanent');
         const used = new Set();
@@ -1922,13 +1951,14 @@ window.UniCotTimetable = (() => {
         const resetBtn = document.getElementById('resetBtn');
         if (resetBtn) resetBtn.addEventListener('click', async () => {
           if (!CAN_MANAGE) return;
-          if (!window.confirm('Reset timetable changes and restore the uploaded timetable? Permanent schedule switches will be kept.')) return;
+          if (!window.confirm('Reset the saved course timetable to its uploaded default? Permanent schedule switches will be kept.')) return;
           const previous = {
             schedules: state.schedules,
             institutionTitle: state.institutionTitle,
             sourceLabel: state.sourceLabel,
             venues: state.venues,
             cohort: state.cohort,
+            configuredCourse: state.configured_course,
             cohortFilter: state.cohortFilter,
             lastSundayReview: state.lastSundayReview,
             sourceVersion,
@@ -1941,6 +1971,8 @@ window.UniCotTimetable = (() => {
           button.textContent = 'Resetting…';
           try {
             let schedules, title, label, venues;
+            let configuredCourse = previous.configuredCourse;
+            let configuredCohort = previous.cohort;
             if (DEMO_MODE) {
               schedules = JSON.parse(JSON.stringify(INITIAL_SCHEDULES));
               title = 'NATIONAL INSTITUTE OF TRANSPORT FIRST SEMESTER TIMETABLE FOR ACADEMIC YEAR 2026_2027';
@@ -1954,19 +1986,33 @@ window.UniCotTimetable = (() => {
               if (!response.ok || !payload.success || !payload.owner_access || !payload.source?.url) {
                 throw new Error(payload.error || 'The uploaded timetable source is unavailable for reset.');
               }
+              configuredCourse = payload.data?.configured_course || configuredCourse;
+              configuredCohort = configuredCourse?.cohort
+                || payload.data?.cohort
+                || (Array.isArray(payload.data?.schedules) && payload.data.schedules.length ? configuredCohort : '');
               const sourceResponse = await fetch(payload.source.url, { credentials: 'same-origin', cache: 'no-store' });
               if (!sourceResponse.ok) throw await timetableResponseError(sourceResponse, 'The uploaded timetable could not be downloaded for reset.');
               const workbook = XLSX.read(new Uint8Array(await sourceResponse.arrayBuffer()), { type: 'array' });
               const parsed = parseNitExcelWorkbook(workbook, payload.source.student_sheet_name || '');
               schedules = parsed.schedules;
-              if (!schedules.length) throw new Error('The uploaded timetable contains no schedule entries. Nothing was reset.');
               title = parsed.institutionTitle;
               label = payload.source.filename || 'Founder timetable';
               venues = parsed.venues || [];
               sourceVersion = Number(payload.source_version || 0);
               stateRevision = Number(payload.revision || 0);
             }
-            const restoredSchedules = overlayPermanentTimetableSwaps(schedules, previous.schedules);
+            schedules = selectConfiguredSchedulesForReset(schedules, configuredCourse, configuredCohort);
+            const selectedSourceCohort = schedules[0].cohort;
+            const configuredCode = String(configuredCourse?.code || '').trim();
+            const configuredTitle = String(configuredCourse?.title || '').trim();
+            const savedCourseSchedules = previous.schedules.filter(item =>
+              resetCohortIdentity(item.cohort) === resetCohortIdentity(selectedSourceCohort)
+              && (!configuredCode || (
+                resetCohortIdentity(item.code) === resetCohortIdentity(configuredCode)
+                && resetCohortIdentity(item.title) === resetCohortIdentity(configuredTitle)
+              ))
+            );
+            const restoredSchedules = overlayPermanentTimetableSwaps(schedules, savedCourseSchedules);
             pushHistory();
             state.schedules = restoredSchedules;
             state.institutionTitle = title;
@@ -1974,10 +2020,8 @@ window.UniCotTimetable = (() => {
             state.venues = Array.from(new Set([...venues, ...DEFAULT_VENUES]));
             state.lastSundayReview = null;
             state.cohortFilter = '';
-            const restoredSelectedCohort = state.schedules.find(item => item.cohort === previous.cohort)?.cohort
-              || state.schedules.find(item => resetCohortIdentity(item.cohort) === resetCohortIdentity(previous.cohort))?.cohort
-              || state.schedules[0]?.cohort
-              || '';
+            state.configured_course = configuredCourse;
+            const restoredSelectedCohort = state.schedules[0]?.cohort || '';
             if (DEMO_MODE) {
               state.cohort = restoredSelectedCohort;
               window.UniCotDemoStorage.remove(DEMO_STORAGE_KEY);
@@ -2000,6 +2044,7 @@ window.UniCotTimetable = (() => {
             state.sourceLabel = previous.sourceLabel;
             state.venues = previous.venues;
             state.cohort = previous.cohort;
+            state.configured_course = previous.configuredCourse;
             state.cohortFilter = previous.cohortFilter;
             state.lastSundayReview = previous.lastSundayReview;
             sourceVersion = previous.sourceVersion;

@@ -1920,7 +1920,7 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
         self.assertIn("classList.add('timetable-section-open')", source)
         self.assertIn("classList.remove('timetable-section-open'", source)
 
-    def test_reset_parser_keeps_multiple_cohorts_after_fet_footer(self):
+    def test_reset_parser_keeps_source_cohorts_but_selects_saved_course(self):
         node = shutil.which('node')
         if not node:
             self.skipTest('Node.js is required to execute timetable workbook parsing.')
@@ -1939,10 +1939,12 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
 
         functions = '\n'.join(extract_function(name) for name in (
             'splitCodeAndTitle', 'timetableDayName', 'parseNitExcelWorkbook',
+            'resetCohortIdentity', 'selectConfiguredSchedulesForReset',
         ))
         reset_handler = source[source.index("resetBtn.addEventListener('click'"):source.index("const printTimetableBtn")]
         self.assertIn('schedules = parsed.schedules;', reset_handler)
-        self.assertNotIn('selectUploadedCohortsForReset', reset_handler)
+        self.assertIn('schedules = selectConfiguredSchedulesForReset(schedules, configuredCourse, configuredCohort);', reset_handler)
+        self.assertIn('configuredCourse = payload.data?.configured_course || configuredCourse;', reset_handler)
         xlsx_path = json.dumps(str(settings.BASE_DIR / 'mysite' / 'static' / 'vendor' / 'xlsx.full.min.js'))
         harness = f'''
 const assert = require('node:assert/strict');
@@ -1980,6 +1982,16 @@ const parsed = parseNitExcelWorkbook(workbook, 'students');
 assert.deepEqual([...new Set(parsed.schedules.map(item => item.cohort))], ['BAE (60)', 'BAME (32)']);
 assert.ok(parsed.schedules.some(item => item.cohort === 'BAE (60)' && item.code === 'AEU 08101'));
 assert.ok(parsed.schedules.some(item => item.cohort === 'BAME (32)' && item.code === 'AMU 08101'));
+const configuredCohortSchedules = selectConfiguredSchedulesForReset(parsed.schedules, {
+  cohort: 'BAME (32)', modules: [{ code: 'AMU 08101', title: 'Helicopter Aerodynamics' }]
+});
+assert.deepEqual([...new Set(configuredCohortSchedules.map(item => item.cohort))], ['BAME (32)']);
+assert.equal(configuredCohortSchedules.length, 1);
+const configuredModuleSchedules = selectConfiguredSchedulesForReset(parsed.schedules, {
+  cohort: 'BAME (32)', code: 'AMU 08101', title: 'Helicopter Aerodynamics'
+});
+assert.equal(configuredModuleSchedules.length, 1);
+assert.throws(() => selectConfiguredSchedulesForReset(parsed.schedules, { cohort: 'UNKNOWN' }), /no unique match/i);
 console.log('multi-cohort footer parsing passed');
 '''
         result = subprocess.run(
@@ -3698,6 +3710,15 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
             self.assertFalse(saved_schedule['temp'])
             self.assertEqual(TenantTimetableState.objects.get(pk=1).revision, 1)
 
+        configured_course = {
+            'cohort': 'BAE (54)',
+            'modules': [{'code': 'AEU 08101', 'title': 'Architecture'}],
+        }
+        with schema_context(self.tenant.schema_name):
+            state_row = TenantTimetableState.objects.get(pk=1)
+            state_row.state = {**state_row.state, 'configured_course': configured_course}
+            state_row.save(update_fields=['state'])
+
         venue_update = RequestFactory().put(
             '/api/timetable/state/',
             data=json.dumps({'expected_revision': 1, 'state': {'cohort': 'BAE (54)', 'schedules': [{
@@ -3714,6 +3735,7 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
         with schema_context(self.tenant.schema_name):
             with assert_application_queries(self, application_queries=6, schema_switches=6):
                 updated = views.api_timetable_state(venue_update)
+            self.assertEqual(TenantTimetableState.objects.get(pk=1).state['configured_course'], configured_course)
             self.assertEqual(updated.status_code, 200)
             updated_schedules = TenantTimetableState.objects.get(pk=1).state['schedules']
             self.assertEqual(len(updated_schedules), 1)

@@ -1683,6 +1683,12 @@ def api_timetable_state(request, *args, **kwargs):
                 'error': 'Another administrator saved a newer timetable. Reload before saving again.',
                 'revision': state_row.revision,
             }, status=409)
+        existing_state = state_row.state if isinstance(state_row.state, dict) else {}
+        configured_course = existing_state.get('configured_course')
+        if isinstance(configured_course, dict):
+            # The course selection is authoritative in the owner configuration
+            # endpoint. Ordinary timetable edits must not erase or replace it.
+            clean_state['configured_course'] = configured_course
         state_row.state = clean_state
         state_row.source_version = clean_state['sourceVersion']
         state_row.updated_by_owner_id = _get_product_owner_id(request)
