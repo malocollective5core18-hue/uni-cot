@@ -2419,20 +2419,14 @@ function showTemporaryMessage() {}
         self.assertIn('expected_revision: stateRevision', rendered)
         self.assertIn('const overrides = new Map();', rendered)
         self.assertIn('overrides.get(key(item))?.shift()', rendered)
-        self.assertIn('id="managerCohortNav"', rendered)
         self.assertIn("document.getElementById('cohortHeading').textContent = `${state.cohort} • ${state.week}`;", rendered)
-        self.assertIn("button.setAttribute('aria-label', `Select ${cohort}`);", rendered)
-        self.assertIn('button.active.has-period-badge .cohort-nav-label{display:none}', rendered)
-        self.assertNotIn('button.active .cohort-nav-label{display:none}', rendered)
-        self.assertIn("cohortLabel.className = 'cohort-nav-label';", rendered)
+        self.assertIn("const allCohorts = getAllCohorts();", rendered)
+        self.assertIn("const select = document.getElementById('classSelect');", rendered)
+        self.assertNotIn('id="managerCohortNav"', rendered)
+        self.assertNotIn('function renderManagerCohortNav()', rendered)
+        self.assertIn('#timetableDashboardSection.timetable-manager .cohort-filter-pill,#timetableDashboardSection.timetable-manager .cohort-select-pill{display:flex!important}', rendered)
         self.assertIn('#printTimetableBtn{margin-left:auto;white-space:nowrap;height:24px;min-height:24px;padding:0 7px;font-size:.62rem;gap:3px;border-radius:6px}', rendered)
-        self.assertIn('getNextPeriodForCohort', rendered)
-        self.assertIn("badge.textContent = cancelled ? 'NOT HELD' : period.venue || 'Venue TBC';", rendered)
-        self.assertIn('max-width:min(30vw,180px)', rendered)
-        self.assertIn("badge.setAttribute('aria-label', badge.title);", rendered)
-        self.assertIn('!tempHides(item)', rendered)
         self.assertIn('if (!REAL_TENANT || !window.TenantLive) return;', rendered)
-        self.assertIn('NOT HELD', rendered)
         self.assertIn('<title>Academic Timetable</title>', rendered)
         self.assertIn('@page{size:A4 landscape;margin:0}', rendered)
         self.assertIn('#timetableDashboardSection .timetable-status-notice,#timetableDashboardSection .exam-download-panel,#timetableDashboardSection .drawer-overlay', rendered)
@@ -2476,27 +2470,17 @@ function showTemporaryMessage() {}
         self.assertIn('owner_timetable_cohort_selected', owner)
         self.assertIn('owner_timetable_has_entries', owner)
 
-    def test_manager_cohort_label_is_hidden_only_when_its_period_badge_is_rendered(self):
-        response = views.timetable(RequestFactory().get('/timetable/?demo=1'))
-        rendered = response.content.decode()
-        nav_renderer = rendered[
-            rendered.index('function renderManagerCohortNav()'):rendered.index('function getNextPeriodForCohort(')
-        ]
-        period_block = nav_renderer[
-            nav_renderer.index('if (period) {'):nav_renderer.index("button.addEventListener('click'")
-        ]
+    def test_manager_timetable_shows_only_selected_cohort_with_filter_controls(self):
+        rendered = views.timetable(RequestFactory().get('/timetable/?demo=1')).content.decode()
+        content = (settings.BASE_DIR / 'templates' / 'timetable' / '_content.html').read_text()
+        styles = (settings.BASE_DIR / 'templates' / 'timetable' / '_styles.html').read_text()
 
-        self.assertIn('button.classList.toggle(\'active\', isSelectedCohort);', nav_renderer)
-        self.assertIn('if (period) {', nav_renderer)
-        self.assertLess(
-            period_block.index('button.appendChild(badge);'),
-            period_block.index("button.classList.add('has-period-badge');"),
-        )
-        self.assertIn("const cancelled = period.status === 'HAKIPO';", period_block)
-        self.assertIn("cancelled ? 'NOT HELD'", period_block)
-        self.assertIn('nav.replaceChildren();', nav_renderer)
-        self.assertIn('state.cohort = cohort;', nav_renderer)
-        self.assertIn('render();', nav_renderer)
+        self.assertIn('id="cohortHeading"', content)
+        self.assertIn('id="cohortSearch"', content)
+        self.assertIn('id="classSelect"', content)
+        self.assertNotIn('id="managerCohortNav"', content)
+        self.assertNotIn('function renderManagerCohortNav()', rendered)
+        self.assertIn('#timetableDashboardSection.timetable-manager .cohort-filter-pill,#timetableDashboardSection.timetable-manager .cohort-select-pill{display:flex!important}', styles)
 
     def test_public_demo_timetable_renders_read_only_sample_and_local_save_guard(self):
         request = RequestFactory().get('/timetable/?demo=1')
@@ -3451,7 +3435,10 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
                 response = views.timetable(request)
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'class="timetable-component timetable-manager real-tenant"')
-        self.assertContains(response, 'id="managerCohortNav"')
+        self.assertContains(response, 'id="cohortHeading"')
+        self.assertContains(response, 'id="cohortSearch"')
+        self.assertContains(response, 'id="classSelect"')
+        self.assertNotContains(response, 'id="managerCohortNav"')
         self.assertContains(response, 'id="publishTimetableBtn"')
         self.assertContains(response, 'let OWNER_SETUP_MODE = true;')
 

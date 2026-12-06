@@ -1578,7 +1578,6 @@ window.UniCotTimetable = (() => {
 
       function render() {
         pruneExpired();
-        renderManagerCohortNav();
         renderGrid();
         renderTakenList();
         const ls = document.getElementById('lessonSearch');
@@ -1830,55 +1829,6 @@ window.UniCotTimetable = (() => {
           button.disabled = false;
           showToast(error.message || 'Could not save timetable changes.', 'error');
         }
-      }
-
-      function renderManagerCohortNav() {
-        const nav = document.getElementById('managerCohortNav');
-        if (!nav) return;
-        nav.replaceChildren();
-        getAllCohorts().forEach(cohort => {
-          const button = document.createElement('button');
-          button.type = 'button';
-          button.setAttribute('aria-label', `Select ${cohort}`);
-          button.title = `Select ${cohort}`;
-          const isSelectedCohort = cohort === state.cohort;
-          button.classList.toggle('active', isSelectedCohort);
-          const cohortLabel = document.createElement('span');
-          cohortLabel.className = 'cohort-nav-label';
-          cohortLabel.textContent = cohort;
-          button.appendChild(cohortLabel);
-          const period = getNextPeriodForCohort(cohort);
-          if (period) {
-            const badge = document.createElement('span');
-            const cancelled = period.status === 'HAKIPO';
-            const alternate = !cancelled && Boolean(period.venueObtained || period.temp);
-            badge.className = `cohort-period-badge ${cancelled ? 'is-cancelled' : alternate ? 'is-alternate' : 'is-present'}`;
-            const time = formatTimeRange(period.startSlot, period.duration);
-            const stateLabel = cancelled ? 'NOT HELD' : period.status === 'KIPO' ? 'PRESENT' : alternate ? 'VENUE CHANGED' : 'SCHEDULED';
-            const venueLabel = period.venue || 'Venue to be confirmed';
-            badge.textContent = cancelled ? 'NOT HELD' : period.venue || 'Venue TBC';
-            badge.title = `${time} · ${stateLabel}${cancelled ? '' : ` · ${venueLabel}`}`;
-            badge.setAttribute('aria-label', badge.title);
-            button.appendChild(badge);
-            button.classList.add('has-period-badge');
-          }
-          button.addEventListener('click', () => {
-            state.cohort = cohort;
-            cancelSwitchMode();
-            persistData();
-            render();
-          });
-          nav.appendChild(button);
-        });
-      }
-
-      function getNextPeriodForCohort(cohort) {
-        const now = new Date();
-        const today = DAYS[(now.getDay() + 6) % 7];
-        const currentSlot = Math.floor((now.getHours() * 60 + now.getMinutes() - 420) / 60);
-        return state.schedules
-          .filter(item => item.cohort === cohort && item.day === today && !tempHides(item) && item.startSlot + item.duration > Math.max(-1, currentSlot))
-          .sort((a, b) => a.startSlot - b.startSlot)[0] || null;
       }
 
       function bindEvents() {
@@ -2194,7 +2144,6 @@ window.UniCotTimetable = (() => {
         document.addEventListener('visibilitychange', () => { if (!document.hidden) tickTemp(); });
         populateCohortDropdown();
         render();
-        if (document.getElementById('managerCohortNav')) setInterval(renderManagerCohortNav, 60000);
         updateTimetableAvailability();
         startTimetableLiveUpdates();
         setCoach(1, 'Start: choose your class, then tap a green lesson card. Mark KIPO / HAKIPO first — more actions come next.', true);

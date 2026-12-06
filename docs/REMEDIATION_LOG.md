@@ -1,5 +1,14 @@
 # Remediation Log
 
+## Remove the all-cohort pill wall from timetable view (2026-12-06)
+
+- Finding: The supplied screenshot shows the selected `DCIT (140)` timetable heading and grid, plus every detected workbook cohort rendered as a large wraparound row of buttons above the grid. This redundant strip overwhelms the timetable and makes the active class harder to see.
+- Change: Remove the all-cohort button strip and its per-minute rerendering logic. Keep the selected cohort heading and make the existing Find and Class controls visible in manager mode so admins can search and switch cohort without rendering every cohort at once. All parsed cohort data and timetable entries remain intact.
+- Files touched: `templates/timetable/_content.html`, `templates/timetable/_scripts.html`, `templates/timetable/_styles.html`, `mysite/core/tests.py`, `docs/REMEDIATION_LOG.md`.
+- Before/after evidence: Before, `renderManagerCohortNav()` created one button for every cohort; the attached screenshot shows the resulting 200+ pills above the timetable. After, the sheet header contains only the selected cohort heading; cohort selection stays available through Find and Class controls.
+- Verification: The two focused rendering tests passed, confirming the all-cohort strip is absent and Find/Class remain available. `.venv/bin/python -m compileall -q .`, `manage.py check`, `makemigrations --check --dry-run`, and `git diff --check` passed. `check --deploy` completed with five local-development security warnings. The full 307-test suite could not create its PostgreSQL test database because PostgreSQL is unavailable locally.
+- Remaining risk: No browser session is available to capture the updated layout at production viewport sizes; production remains unchanged until a separate deployment.
+
 ## Map sparse workbook columns to timetable hour slots (2026-12-06)
 
 - Finding: The supplied Render log shows the owner check and source workbook endpoints returning HTTP 200, followed by `PUT /api/timetable/state/` returning HTTP 400. The server rejects any schedule outside 14 slots (07:00–21:00). Reproducing the parser against the local 2026/2027 updated workbook showed that the HDAE timetable has 14 time headers in non-contiguous worksheet columns (for example B, D, F, G, H, J, L, M, N, O, P, R, T, U). The parser calculated `startSlot` as `physicalColumn - firstTimeColumn`; that produced slot 19 for the final 20:00 hour. The same workbook generated 62 out-of-range entries.
