@@ -466,19 +466,13 @@ window.UniCotTimetable = (() => {
         return String(value || '').normalize('NFKC').trim().toLocaleUpperCase().replace(/[^A-Z0-9]/g, '');
       }
 
-      function selectUploadedCohortsForReset(currentSchedules, uploadedSchedules) {
-        const currentCohorts = Array.from(new Set(currentSchedules.map(item => item.cohort)));
+      function selectResetCohort(currentCohort, uploadedSchedules) {
         const uploadedCohorts = Array.from(new Set(uploadedSchedules.map(item => item.cohort)));
-        const selected = new Set();
-        currentCohorts.forEach(currentCohort => {
-          const exactMatches = uploadedCohorts.filter(value => resetCohortLabel(value) === resetCohortLabel(currentCohort));
-          const matches = exactMatches.length ? exactMatches : uploadedCohorts.filter(value => resetCohortIdentity(value) === resetCohortIdentity(currentCohort));
-          if (!matches.length || (!exactMatches.length && matches.length !== 1)) {
-            throw new Error(`The uploaded timetable has no unique match for ${currentCohort}. Nothing was reset.`);
-          }
-          matches.forEach(value => selected.add(value));
-        });
-        return uploadedSchedules.filter(item => selected.has(item.cohort));
+        const exactMatches = uploadedCohorts.filter(value => resetCohortLabel(value) === resetCohortLabel(currentCohort));
+        if (exactMatches.length) return exactMatches[0];
+        const sameCourse = uploadedCohorts.filter(value => resetCohortIdentity(value) === resetCohortIdentity(currentCohort));
+        if (sameCourse.length === 1) return sameCourse[0];
+        return uploadedCohorts[0] || '';
       }
 
       function populateCohortDropdown() {
@@ -1961,8 +1955,8 @@ window.UniCotTimetable = (() => {
               if (!sourceResponse.ok) throw await timetableResponseError(sourceResponse, 'The uploaded timetable could not be downloaded for reset.');
               const workbook = XLSX.read(new Uint8Array(await sourceResponse.arrayBuffer()), { type: 'array' });
               const parsed = parseNitExcelWorkbook(workbook, payload.source.student_sheet_name || '');
-              schedules = selectUploadedCohortsForReset(state.schedules, parsed.schedules);
-              if (!schedules.length) throw new Error('No configured cohorts were found in the uploaded timetable. Nothing was reset.');
+              schedules = parsed.schedules;
+              if (!schedules.length) throw new Error('The uploaded timetable contains no schedule entries. Nothing was reset.');
               title = parsed.institutionTitle;
               label = payload.source.filename || 'Founder timetable';
               venues = parsed.venues || [];
@@ -1977,10 +1971,7 @@ window.UniCotTimetable = (() => {
             state.venues = Array.from(new Set([...venues, ...DEFAULT_VENUES]));
             state.lastSundayReview = null;
             state.cohortFilter = '';
-            const restoredSelectedCohort = state.schedules.find(item => item.cohort === previous.cohort)?.cohort
-              || state.schedules.find(item => resetCohortIdentity(item.cohort) === resetCohortIdentity(previous.cohort))?.cohort
-              || state.schedules[0]?.cohort
-              || '';
+            const restoredSelectedCohort = selectResetCohort(previous.cohort, state.schedules);
             if (DEMO_MODE) {
               state.cohort = restoredSelectedCohort;
               window.UniCotDemoStorage.remove(DEMO_STORAGE_KEY);

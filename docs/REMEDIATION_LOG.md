@@ -1,5 +1,14 @@
 # Remediation Log
 
+## Reset the complete uploaded timetable without requiring the saved cohort label (2026-12-06)
+
+- Finding: The supplied production log shows the owner check and timetable source endpoints returning HTTP 200 (the source-file response is 399,118 bytes); the user-visible “no unique match for DCIT (140)” comes from client-side Reset logic after loading the source. Reset incorrectly treated every cohort label in the existing saved state as a required exact/unique selection from the newly parsed workbook. A saved cohort or class-size label can differ from the source while the uploaded workbook still contains the complete timetable that Reset is meant to restore.
+- Change: Reset now restores all schedules parsed from the authorized uploaded workbook, rather than filtering them through current saved cohort labels. It restores the prior selected cohort when an exact label or one unique course-code match exists, otherwise it selects the first available uploaded cohort. Permanent switches are still preserved only when each original lesson maps uniquely; ambiguous preservation still fails safely.
+- Files touched: `templates/timetable/_scripts.html`, `mysite/core/tests.py`, `docs/REMEDIATION_LOG.md`.
+- Before/after evidence: Before, reset called `selectUploadedCohortsForReset(state.schedules, parsed.schedules)` and raised for an unmatched `DCIT (140)`. After, the reset handler assigns the complete parsed source; regression coverage confirms a changed-size DCIT selection resolves when unique, exact labels are retained where available, and a missing prior cohort no longer blocks restoring the full source.
+- Verification: Four focused timetable tests passed. `compileall`, `manage.py check`, `makemigrations --check --dry-run`, and `git diff --check` passed. `manage.py check --deploy` reported six warnings under local dummy settings. The 305-test suite could not start because PostgreSQL is unavailable while Django creates the test database; migration history consistency could not be checked for the same reason.
+- Remaining risk: The log confirms successful retrieval of the workbook but does not expose parsed workbook contents. A production browser/source comparison is still unavailable. If a permanent switch cannot be mapped uniquely to its original uploaded lesson, Reset continues to stop rather than discard that switch.
+
 ## Match reset cohorts safely and restore temporary switches (2026-12-06)
 
 - Finding: Reset selected source workbook rows with exact JavaScript string equality (`Set.has`), so equivalent cohort labels with different spacing or punctuation could produce an empty result and the message “The uploaded timetable no longer contains the currently configured cohort.” Its permanent-switch overlay also required the cohort text to match exactly. The schedule detail modal only showed its restore action for `swapType === 'permanent'`, leaving temporary swaps without a direct restore control.
