@@ -137,6 +137,12 @@ window.UniCotTimetable = (() => {
         };
         const rowTimeColumns = rowIndex => Array.from({length: range.e.c - range.s.c + 1}, (_, offset) => range.s.c + offset)
           .filter(column => /\d{1,2}:\d{2}\s*[-–]\s*\d{1,2}:\d{2}/.test(getCellText(rowIndex, column)));
+        const isSectionBoundaryRow = rowIndex => {
+          const rowText = Array.from({length: Math.min(5, range.e.c + 1)}, (_, column) => getCellText(rowIndex, column));
+          if (rowText.some(value => /NATIONAL INSTITUTE OF TRANSPORT|timetable generated with FET|^back to the top$/i.test(value))) return true;
+          if (rowIndex >= range.e.r || !rowTimeColumns(rowIndex + 1).length) return false;
+          return rowText.some(value => value && !/\d{1,2}:\d{2}\s*[-–]\s*\d{1,2}:\d{2}/.test(value));
+        };
 
         const parsedSchedules = [];
         const venueSet = new Set(DEFAULT_VENUES);
@@ -171,6 +177,7 @@ window.UniCotTimetable = (() => {
             if (!dayHeight) {
               for (let next = r + 1; next <= Math.min(range.e.r, r + 6); next++) {
                 if (timetableDayName(getCellText(next, 0)) || rowTimeColumns(next).length) { dayHeight = next - r; break; }
+                if (isSectionBoundaryRow(next)) { dayHeight = next - r; break; }
               }
               if (!dayHeight) dayHeight = Math.min(3, range.e.r - r + 1);
             }
@@ -462,23 +469,28 @@ window.UniCotTimetable = (() => {
           .replace(/[^A-Z0-9]/g, '');
       }
 
-      function resetCohortLabel(value) {
-        return String(value || '').normalize('NFKC').trim().toLocaleUpperCase().replace(/[^A-Z0-9]/g, '');
-      }
-
-      function selectUploadedCohortsForReset(currentSchedules, uploadedSchedules) {
-        const currentCohorts = Array.from(new Set(currentSchedules.map(item => item.cohort)));
-        const uploadedCohorts = Array.from(new Set(uploadedSchedules.map(item => item.cohort)));
-        const selected = new Set();
-        currentCohorts.forEach(currentCohort => {
-          const exactMatches = uploadedCohorts.filter(value => resetCohortLabel(value) === resetCohortLabel(currentCohort));
-          const matches = exactMatches.length ? exactMatches : uploadedCohorts.filter(value => resetCohortIdentity(value) === resetCohortIdentity(currentCohort));
-          if (!matches.length || (!exactMatches.length && matches.length !== 1)) {
-            throw new Error(`The uploaded timetable has no unique match for ${currentCohort}. Nothing was reset.`);
-          }
-          matches.forEach(value => selected.add(value));
+      function overlayPermanentTimetableSwaps(uploadedSchedules, savedSchedules) {
+        const permanent = savedSchedules.filter(item => !item.temp && item.swapType === 'permanent');
+        const used = new Set();
+        permanent.forEach(switched => {
+          const originalDay = switched.originalDay || switched.day;
+          const originalStart = Number(switched.originalStartSlot ?? switched.startSlot);
+          const lessonMatches = uploadedSchedules.filter(item => !used.has(item)
+            && item.code === switched.code && item.title === switched.title
+            && item.day === originalDay && Number(item.startSlot) === originalStart);
+          const cohortMatches = lessonMatches.filter(item => resetCohortIdentity(item.cohort) === resetCohortIdentity(switched.cohort));
+          const matches = cohortMatches.length ? cohortMatches : lessonMatches;
+          if (matches.length !== 1) throw new Error(`Could not safely preserve permanent switch for ${switched.code}. No timetable changes were reset.`);
+          const baseline = matches[0];
+          used.add(baseline);
+          baseline.originalDay = baseline.day;
+          baseline.originalStartSlot = baseline.startSlot;
+          baseline.day = switched.day;
+          baseline.startSlot = switched.startSlot;
+          baseline.swapType = 'permanent';
+          baseline.swapPairId = switched.swapPairId || `reset-preserved-${switched.id}`;
         });
-        return uploadedSchedules.filter(item => selected.has(item.cohort));
+        return uploadedSchedules;
       }
 
       function populateCohortDropdown() {
@@ -1918,25 +1930,6 @@ window.UniCotTimetable = (() => {
             sourceVersion,
             stateRevision,
           };
-          const permanent = state.schedules.filter(item => !item.temp && item.swapType === 'permanent');
-          const overlayPermanentSwaps = defaults => {
-            const used = new Set();
-            permanent.forEach(switched => {
-              const originalDay = switched.originalDay || switched.day;
-              const originalStart = Number(switched.originalStartSlot ?? switched.startSlot);
-              const matches = defaults.filter(item => !used.has(item) && resetCohortIdentity(item.cohort) === resetCohortIdentity(switched.cohort) && item.code === switched.code && item.title === switched.title && item.day === originalDay && Number(item.startSlot) === originalStart);
-              if (matches.length !== 1) throw new Error(`Could not safely preserve permanent switch for ${switched.code}. No timetable changes were reset.`);
-              const baseline = matches[0];
-              used.add(baseline);
-              baseline.originalDay = baseline.day;
-              baseline.originalStartSlot = baseline.startSlot;
-              baseline.day = switched.day;
-              baseline.startSlot = switched.startSlot;
-              baseline.swapType = 'permanent';
-              baseline.swapPairId = switched.swapPairId || `reset-preserved-${switched.id}`;
-            });
-            return defaults;
-          };
           const button = resetBtn;
           const originalLabel = button.textContent;
           button.disabled = true;
@@ -1961,15 +1954,15 @@ window.UniCotTimetable = (() => {
               if (!sourceResponse.ok) throw await timetableResponseError(sourceResponse, 'The uploaded timetable could not be downloaded for reset.');
               const workbook = XLSX.read(new Uint8Array(await sourceResponse.arrayBuffer()), { type: 'array' });
               const parsed = parseNitExcelWorkbook(workbook, payload.source.student_sheet_name || '');
-              schedules = selectUploadedCohortsForReset(state.schedules, parsed.schedules);
-              if (!schedules.length) throw new Error('No configured cohorts were found in the uploaded timetable. Nothing was reset.');
+              schedules = parsed.schedules;
+              if (!schedules.length) throw new Error('The uploaded timetable contains no schedule entries. Nothing was reset.');
               title = parsed.institutionTitle;
               label = payload.source.filename || 'Founder timetable';
               venues = parsed.venues || [];
               sourceVersion = Number(payload.source_version || 0);
               stateRevision = Number(payload.revision || 0);
             }
-            const restoredSchedules = overlayPermanentSwaps(schedules);
+            const restoredSchedules = overlayPermanentTimetableSwaps(schedules, previous.schedules);
             pushHistory();
             state.schedules = restoredSchedules;
             state.institutionTitle = title;

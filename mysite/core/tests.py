@@ -1920,10 +1920,10 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
         self.assertIn("classList.add('timetable-section-open')", source)
         self.assertIn("classList.remove('timetable-section-open'", source)
 
-    def test_timetable_reset_matches_cohort_format_safely(self):
+    def test_reset_parser_keeps_multiple_cohorts_after_fet_footer(self):
         node = shutil.which('node')
         if not node:
-            self.skipTest('Node.js is required to execute timetable cohort matching.')
+            self.skipTest('Node.js is required to execute timetable workbook parsing.')
         source = (settings.BASE_DIR / 'templates' / 'timetable' / '_scripts.html').read_text()
 
         def extract_function(name):
@@ -1938,29 +1938,102 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
             self.fail(f'Could not extract {name}()')
 
         functions = '\n'.join(extract_function(name) for name in (
-            'resetCohortIdentity', 'resetCohortLabel', 'selectUploadedCohortsForReset',
+            'splitCodeAndTitle', 'timetableDayName', 'parseNitExcelWorkbook',
         ))
-        harness = r'''
+        reset_handler = source[source.index("resetBtn.addEventListener('click'"):source.index("const printTimetableBtn")]
+        self.assertIn('schedules = parsed.schedules;', reset_handler)
+        self.assertNotIn('selectUploadedCohortsForReset', reset_handler)
+        xlsx_path = json.dumps(str(settings.BASE_DIR / 'mysite' / 'static' / 'vendor' / 'xlsx.full.min.js'))
+        harness = f'''
 const assert = require('node:assert/strict');
+const XLSX = require({xlsx_path});
+const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+const DEFAULT_VENUES = [];
+const state = {{ institutionTitle: '' }};
 '''
         scenario = r'''
-const current = [{ cohort: 'CICT (140)' }, { cohort: 'DCIT (75)' }];
-const uploaded = [{ cohort: 'CICT(140)', id: 1 }, { cohort: 'DCIT (75)', id: 2 }, { cohort: 'BAE (54)', id: 3 }];
-assert.deepEqual(selectUploadedCohortsForReset(current, uploaded).map(item => item.id), [1, 2]);
-const revisedSize = [{ cohort: 'CICT (148)', id: 4 }];
-assert.deepEqual(selectUploadedCohortsForReset([{ cohort: 'CICT(140)' }], revisedSize), revisedSize);
-assert.throws(
-  () => selectUploadedCohortsForReset([{ cohort: 'CICT (149)' }], [{ cohort: 'CICT (140)' }, { cohort: 'CICT (148)' }]),
-  /no unique match/,
-);
-console.log('timetable reset cohort matching passed');
+const workbook = { SheetNames: ['students'], Sheets: { students: { '!ref': 'A1:C30', '!merges': [] } } };
+const sheet = workbook.Sheets.students;
+function put(row, column, value) { sheet[XLSX.utils.encode_cell({ r: row, c: column })] = { v: value }; }
+put(0, 0, 'NATIONAL INSTITUTE OF TRANSPORT FIRST SEMESTER TIMETABLE 2026/2027');
+put(1, 0, 'BAE (60)');
+for (const [column, time] of [[1, '07:00-08:00'], [2, '08:00-09:00']]) put(2, column, time);
+for (const [row, day] of [[3, 'Monday'], [6, 'Tuesday'], [9, 'Wednesday'], [12, 'Thursday'], [15, 'Friday'], [18, 'Saturday'], [21, 'Sunday']]) {
+  put(row, 0, day);
+  put(row, 1, row === 3 ? 'AEU 08101 Automobile Design' : '-x-');
+  put(row, 2, '---');
+  put(row + 1, 1, row === 3 ? 'Lecturer A' : '');
+  put(row + 2, 1, row === 3 ? 'Room A' : '');
+}
+put(22, 1, 'Timetable generated with FET 7.12.1');
+put(23, 0, 'back to the top');
+put(24, 0, 'NATIONAL INSTITUTE OF TRANSPORT FIRST SEMESTER TIMETABLE 2026/2027');
+put(25, 0, 'BAME (32)');
+put(26, 1, '07:00-08:00');
+put(26, 2, '08:00-09:00');
+put(27, 0, 'Monday');
+put(27, 1, 'AMU 08101 Helicopter Aerodynamics');
+put(28, 1, 'Lecturer B');
+put(29, 1, 'Room B');
+const parsed = parseNitExcelWorkbook(workbook, 'students');
+assert.deepEqual([...new Set(parsed.schedules.map(item => item.cohort))], ['BAE (60)', 'BAME (32)']);
+assert.ok(parsed.schedules.some(item => item.cohort === 'BAE (60)' && item.code === 'AEU 08101'));
+assert.ok(parsed.schedules.some(item => item.cohort === 'BAME (32)' && item.code === 'AMU 08101'));
+console.log('multi-cohort footer parsing passed');
 '''
         result = subprocess.run(
             [node, '-e', harness + '\n' + functions + '\n' + scenario],
             capture_output=True, text=True, check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
-        self.assertIn('cohort matching passed', result.stdout)
+        self.assertIn('multi-cohort footer parsing passed', result.stdout)
+
+    def test_reset_preserves_permanent_switches_when_saved_cohort_was_collapsed(self):
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('Node.js is required to execute timetable switch preservation.')
+        source = (settings.BASE_DIR / 'templates' / 'timetable' / '_scripts.html').read_text()
+
+        def extract_function(name):
+            start = source.index(f'function {name}(')
+            opening = source.index('{', start)
+            depth = 0
+            for index in range(opening, len(source)):
+                if source[index] == '{': depth += 1
+                elif source[index] == '}':
+                    depth -= 1
+                    if depth == 0: return source[start:index + 1]
+            self.fail(f'Could not extract {name}()')
+
+        functions = '\n'.join(extract_function(name) for name in (
+            'resetCohortIdentity', 'overlayPermanentTimetableSwaps',
+        ))
+        harness = r'''
+const assert = require('node:assert/strict');
+'''
+        scenario = r'''
+const saved = [{
+  id: 'saved-1', cohort: 'BAE (60)', code: 'AMU 08101', title: 'Helicopter Aerodynamics',
+  day: 'Wednesday', startSlot: 5, originalDay: 'Monday', originalStartSlot: 1,
+  swapType: 'permanent', swapPairId: 'pair-1',
+}];
+const uploaded = [{
+  id: 'source-1', cohort: 'BAME (32)', code: 'AMU 08101', title: 'Helicopter Aerodynamics',
+  day: 'Monday', startSlot: 1,
+}];
+const restored = overlayPermanentTimetableSwaps(uploaded, saved);
+assert.equal(restored[0].cohort, 'BAME (32)');
+assert.equal(restored[0].day, 'Wednesday');
+assert.equal(restored[0].startSlot, 5);
+assert.equal(restored[0].originalDay, 'Monday');
+console.log('collapsed cohort permanent-switch preservation passed');
+'''
+        result = subprocess.run(
+            [node, '-e', harness + '\n' + functions + '\n' + scenario],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
+        self.assertIn('permanent-switch preservation passed', result.stdout)
 
     def test_timetable_restore_action_reverts_temporary_and_permanent_pairs(self):
         node = shutil.which('node')
