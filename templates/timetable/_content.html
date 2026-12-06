@@ -10,13 +10,13 @@
     </div>
 
     <div class="controls-bar">
-      <div class="control-pill cohort-filter-pill">
+      <div class="control-pill">
         <label for="cohortSearch">Find</label>
         <input type="text" id="cohortSearch" placeholder="e.g. CICT, BAE..." style="width: 115px;" />
       </div>
       <div class="control-pill manager-class-label" style="display:none"><label>Schedule</label><span>All classes</span></div>
 
-      <div class="control-pill cohort-select-pill">
+      <div class="control-pill">
         <label for="classSelect">Class</label>
         <select id="classSelect"></select>
       </div>
@@ -70,11 +70,7 @@
       <div class="sheet-header">
         <div class="sheet-header-left">
           <div class="cohort-pill" id="cohortHeading">BAE (54) • Week 1</div>
-          <div class="selected-cohort-period" id="selectedCohortPeriod" role="status" hidden></div>
-          <details class="manager-cohort-overview" id="cohortOverview">
-            <summary>Browse cohorts <span id="cohortOverviewCount"></span></summary>
-            <div class="manager-cohort-nav" id="managerCohortNav" aria-label="Cohorts and today's next period status"></div>
-          </details>
+          <div class="manager-cohort-nav" id="managerCohortNav" aria-label="Timetable cohorts and next period status"></div>
         </div>
         <div class="print-heading" id="printInstitutionTitle">Academic Timetable</div>
         <button type="button" class="btn btn-ghost timetable-print-button" id="printTimetableBtn" title="Open the print dialog to save this timetable as a PDF" aria-label="Download timetable as PDF">⬇ Download PDF</button>

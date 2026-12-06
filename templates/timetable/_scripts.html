@@ -500,8 +500,6 @@ window.UniCotTimetable = (() => {
         const select = document.getElementById('classSelect');
         if (!select) return;
         const allCohorts = getAllCohorts();
-        const cohortCount = document.getElementById('cohortOverviewCount');
-        if (cohortCount) cohortCount.textContent = `(${allCohorts.length})`;
         const query = state.cohortFilter.trim().toLowerCase();
         const filtered = query ? allCohorts.filter(c => c.toLowerCase().includes(query)) : allCohorts;
         const listToUse = filtered.length > 0 ? filtered : allCohorts;
@@ -1580,10 +1578,9 @@ window.UniCotTimetable = (() => {
 
       function render() {
         pruneExpired();
+        renderManagerCohortNav();
         renderGrid();
         renderTakenList();
-        renderSelectedCohortPeriod();
-        if (document.getElementById('cohortOverview')?.open) renderManagerCohortNav();
         const ls = document.getElementById('lessonSearch');
         if (ls && ls.value) applyLessonFilter(ls.value);
       }
@@ -1885,26 +1882,7 @@ window.UniCotTimetable = (() => {
           .sort((a, b) => a.startSlot - b.startSlot)[0] || null;
       }
 
-      function renderSelectedCohortPeriod() {
-        const status = document.getElementById('selectedCohortPeriod');
-        if (!status) return;
-        const period = getNextPeriodForCohort(state.cohort);
-        status.replaceChildren();
-        if (!period) { status.hidden = true; return; }
-        const cancelled = period.status === 'HAKIPO';
-        const alternate = !cancelled && Boolean(period.venueObtained || period.temp);
-        status.className = `selected-cohort-period ${cancelled ? 'is-cancelled' : alternate ? 'is-alternate' : 'is-present'}`;
-        const time = formatTimeRange(period.startSlot, period.duration);
-        const stateLabel = cancelled ? 'NOT HELD' : period.status === 'KIPO' ? 'PRESENT' : alternate ? 'VENUE CHANGED' : 'SCHEDULED';
-        status.textContent = `${time} · ${stateLabel}${cancelled ? '' : ` · ${period.venue || 'Venue TBC'}`}`;
-        status.hidden = false;
-      }
-
       function bindEvents() {
-        const cohortOverview = document.getElementById('cohortOverview');
-        cohortOverview?.addEventListener('toggle', () => {
-          if (cohortOverview.open) renderManagerCohortNav();
-        });
         window.addEventListener('resize', () => {
           });
         const cohortSearch = document.getElementById('cohortSearch');
@@ -2217,10 +2195,7 @@ window.UniCotTimetable = (() => {
         document.addEventListener('visibilitychange', () => { if (!document.hidden) tickTemp(); });
         populateCohortDropdown();
         render();
-        setInterval(() => {
-          renderSelectedCohortPeriod();
-          if (document.getElementById('cohortOverview')?.open) renderManagerCohortNav();
-        }, 60000);
+        if (document.getElementById('managerCohortNav')) setInterval(renderManagerCohortNav, 60000);
         updateTimetableAvailability();
         startTimetableLiveUpdates();
         setCoach(1, 'Start: choose your class, then tap a green lesson card. Mark KIPO / HAKIPO first — more actions come next.', true);

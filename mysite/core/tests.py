@@ -2422,14 +2422,11 @@ function showTemporaryMessage() {}
         self.assertIn("document.getElementById('cohortHeading').textContent = `${state.cohort} • ${state.week}`;", rendered)
         self.assertIn("const allCohorts = getAllCohorts();", rendered)
         self.assertIn("const select = document.getElementById('classSelect');", rendered)
-        self.assertIn('<details class="manager-cohort-overview" id="cohortOverview">', rendered)
         self.assertIn('id="managerCohortNav"', rendered)
-        self.assertNotIn('<details class="manager-cohort-overview" id="cohortOverview" open', rendered)
         self.assertIn('function renderManagerCohortNav()', rendered)
         self.assertIn('function getNextPeriodForCohort(cohort)', rendered)
-        self.assertIn('function renderSelectedCohortPeriod()', rendered)
-        self.assertIn("if (document.getElementById('cohortOverview')?.open) renderManagerCohortNav();", rendered)
-        self.assertIn('#timetableDashboardSection.timetable-manager .cohort-filter-pill,#timetableDashboardSection.timetable-manager .cohort-select-pill{display:flex!important}', rendered)
+        self.assertIn("if (document.getElementById('managerCohortNav')) setInterval(renderManagerCohortNav, 60000);", rendered)
+        self.assertIn('button.active.has-period-badge .cohort-nav-label{display:none}', rendered)
         self.assertIn('#printTimetableBtn{margin-left:auto;white-space:nowrap;height:24px;min-height:24px;padding:0 7px;font-size:.62rem;gap:3px;border-radius:6px}', rendered)
         self.assertIn('if (!REAL_TENANT || !window.TenantLive) return;', rendered)
         self.assertIn('<title>Academic Timetable</title>', rendered)
@@ -2475,18 +2472,15 @@ function showTemporaryMessage() {}
         self.assertIn('owner_timetable_cohort_selected', owner)
         self.assertIn('owner_timetable_has_entries', owner)
 
-    def test_manager_timetable_shows_only_selected_cohort_with_filter_controls(self):
+    def test_manager_timetable_shows_cohort_status_navigation_as_in_stable_branch(self):
         rendered = views.timetable(RequestFactory().get('/timetable/?demo=1')).content.decode()
         content = (settings.BASE_DIR / 'templates' / 'timetable' / '_content.html').read_text()
-        styles = (settings.BASE_DIR / 'templates' / 'timetable' / '_styles.html').read_text()
-
         self.assertIn('id="cohortHeading"', content)
-        self.assertIn('id="cohortSearch"', content)
-        self.assertIn('id="classSelect"', content)
-        self.assertIn('<details class="manager-cohort-overview" id="cohortOverview">', content)
         self.assertIn('id="managerCohortNav"', content)
+        self.assertIn('aria-label="Timetable cohorts and next period status"', content)
         self.assertIn('function renderManagerCohortNav()', rendered)
-        self.assertIn('#timetableDashboardSection.timetable-manager .cohort-filter-pill,#timetableDashboardSection.timetable-manager .cohort-select-pill{display:flex!important}', styles)
+        self.assertNotIn('id="cohortOverview"', content)
+        self.assertNotIn('id="selectedCohortPeriod"', content)
 
     def test_public_demo_timetable_renders_read_only_sample_and_local_save_guard(self):
         request = RequestFactory().get('/timetable/?demo=1')
@@ -3442,10 +3436,7 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'class="timetable-component timetable-manager real-tenant"')
         self.assertContains(response, 'id="cohortHeading"')
-        self.assertContains(response, 'id="cohortSearch"')
-        self.assertContains(response, 'id="classSelect"')
         self.assertContains(response, 'id="managerCohortNav"')
-        self.assertContains(response, 'id="cohortOverview"')
         self.assertContains(response, 'id="publishTimetableBtn"')
         self.assertContains(response, 'let OWNER_SETUP_MODE = true;')
 
