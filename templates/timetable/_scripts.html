@@ -486,17 +486,8 @@ window.UniCotTimetable = (() => {
         }
         const selectedSourceCohort = matchingCohorts[0];
         let schedules = uploadedSchedules.filter(item => String(item.cohort || '').trim() === selectedSourceCohort);
-        const code = String(configured.code || '').trim();
-        const title = String(configured.title || '').trim();
-        if (Boolean(code) !== Boolean(title)) {
-          throw new Error('The saved course selection is incomplete. Nothing was reset.');
-        }
-        if (code && title) {
-          schedules = schedules.filter(item => resetCohortIdentity(item.code) === resetCohortIdentity(code)
-            && resetCohortIdentity(item.title) === resetCohortIdentity(title));
-        }
         if (!schedules.length) {
-          throw new Error(`The uploaded timetable has no entries for the saved course ${selectedCohort}. Nothing was reset.`);
+          throw new Error(`The uploaded timetable has no entries for the configured class ${selectedCohort}. Nothing was reset.`);
         }
         return schedules;
       }
@@ -505,7 +496,20 @@ window.UniCotTimetable = (() => {
         if (!configuredCourse || typeof configuredCourse !== 'object'
           || !Array.isArray(configuredCourse.default_schedules)
           || !configuredCourse.default_schedules.length) return null;
-        return JSON.parse(JSON.stringify(configuredCourse.default_schedules));
+        // A legacy module-specific selection is not a complete class timetable.
+        // Reparse the source for that case so Reset restores every cohort module.
+        if (String(configuredCourse.code || '').trim() || String(configuredCourse.title || '').trim()) return null;
+        const cohortIdentity = resetCohortIdentity(configuredCourse.cohort);
+        const baseline = configuredCourse.default_schedules;
+        if (baseline.some(item => !item || resetCohortIdentity(item.cohort) !== cohortIdentity)) return null;
+        const requiredModules = Array.isArray(configuredCourse.modules) ? configuredCourse.modules : [];
+        const includedModules = new Set(baseline.map(item =>
+          `${resetCohortIdentity(item.code)}|${resetCohortIdentity(item.title)}`
+        ));
+        if (requiredModules.some(module => !includedModules.has(
+          `${resetCohortIdentity(module.code)}|${resetCohortIdentity(module.title)}`
+        ))) return null;
+        return JSON.parse(JSON.stringify(baseline));
       }
 
       function overlayPermanentTimetableSwaps(uploadedSchedules, savedSchedules) {
@@ -2021,14 +2025,8 @@ window.UniCotTimetable = (() => {
             }
             schedules = selectConfiguredSchedulesForReset(schedules, configuredCourse, configuredCohort);
             const selectedSourceCohort = schedules[0].cohort;
-            const configuredCode = String(configuredCourse?.code || '').trim();
-            const configuredTitle = String(configuredCourse?.title || '').trim();
             const savedCourseSchedules = previous.schedules.filter(item =>
               resetCohortIdentity(item.cohort) === resetCohortIdentity(selectedSourceCohort)
-              && (!configuredCode || (
-                resetCohortIdentity(item.code) === resetCohortIdentity(configuredCode)
-                && resetCohortIdentity(item.title) === resetCohortIdentity(configuredTitle)
-              ))
             );
             const restoredSchedules = overlayPermanentTimetableSwaps(schedules, savedCourseSchedules);
             pushHistory();

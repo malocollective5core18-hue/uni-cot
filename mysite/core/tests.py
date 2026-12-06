@@ -1992,17 +1992,34 @@ const configuredCohortSchedules = selectConfiguredSchedulesForReset(parsed.sched
 });
 assert.deepEqual([...new Set(configuredCohortSchedules.map(item => item.cohort))], ['BAME (32)']);
 assert.equal(configuredCohortSchedules.length, 1);
-const configuredModuleSchedules = selectConfiguredSchedulesForReset(parsed.schedules, {
+const secondModuleSchedule = { ...configuredCohortSchedules[0], id: 'imp-extra', code: 'AMU 08102', title: 'Aircraft Systems' };
+const fullClass = [...parsed.schedules, secondModuleSchedule];
+const configuredModuleSchedules = selectConfiguredSchedulesForReset(fullClass, {
   cohort: 'BAME (32)', code: 'AMU 08101', title: 'Helicopter Aerodynamics'
 });
-assert.equal(configuredModuleSchedules.length, 1);
+assert.equal(configuredModuleSchedules.length, 2);
 assert.throws(() => selectConfiguredSchedulesForReset(parsed.schedules, { cohort: 'UNKNOWN' }), /no unique match/i);
-const savedDefaults = configuredCohortSchedules.map(item => ({ ...item, duration: 2 }));
-const resetDefaults = configuredTimetableBaseline({ default_schedules: savedDefaults });
+const savedDefaults = configuredModuleSchedules.map(item => ({ ...item, duration: 2 }));
+const resetDefaults = configuredTimetableBaseline({
+  cohort: 'BAME (32)', modules: [
+    { code: 'AMU 08101', title: 'Helicopter Aerodynamics' },
+    { code: 'AMU 08102', title: 'Aircraft Systems' },
+  ], default_schedules: savedDefaults,
+});
 assert.deepEqual(resetDefaults, savedDefaults);
 resetDefaults[0].venue = 'Edited after publication';
 assert.notEqual(savedDefaults[0].venue, 'Edited after publication');
 assert.equal(configuredTimetableBaseline({ default_schedules: [] }), null);
+assert.equal(configuredTimetableBaseline({
+  cohort: 'BAME (32)', code: 'AMU 08101', title: 'Helicopter Aerodynamics',
+  default_schedules: [savedDefaults[0]],
+}), null);
+assert.equal(configuredTimetableBaseline({
+  cohort: 'BAME (32)', modules: [
+    { code: 'AMU 08101', title: 'Helicopter Aerodynamics' },
+    { code: 'AMU 08102', title: 'Aircraft Systems' },
+  ], default_schedules: [savedDefaults[0]],
+}), null);
 console.log('multi-cohort footer parsing passed');
 '''
         result = subprocess.run(
