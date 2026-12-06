@@ -453,6 +453,34 @@ window.UniCotTimetable = (() => {
         return Array.from(new Set(state.schedules.map(s => s.cohort)));
       }
 
+      function resetCohortIdentity(value) {
+        return String(value || '')
+          .normalize('NFKC')
+          .trim()
+          .replace(/\s*\(\s*\d+\s*\)\s*$/, '')
+          .toLocaleUpperCase()
+          .replace(/[^A-Z0-9]/g, '');
+      }
+
+      function resetCohortLabel(value) {
+        return String(value || '').normalize('NFKC').trim().toLocaleUpperCase().replace(/[^A-Z0-9]/g, '');
+      }
+
+      function selectUploadedCohortsForReset(currentSchedules, uploadedSchedules) {
+        const currentCohorts = Array.from(new Set(currentSchedules.map(item => item.cohort)));
+        const uploadedCohorts = Array.from(new Set(uploadedSchedules.map(item => item.cohort)));
+        const selected = new Set();
+        currentCohorts.forEach(currentCohort => {
+          const exactMatches = uploadedCohorts.filter(value => resetCohortLabel(value) === resetCohortLabel(currentCohort));
+          const matches = exactMatches.length ? exactMatches : uploadedCohorts.filter(value => resetCohortIdentity(value) === resetCohortIdentity(currentCohort));
+          if (!matches.length || (!exactMatches.length && matches.length !== 1)) {
+            throw new Error(`The uploaded timetable has no unique match for ${currentCohort}. Nothing was reset.`);
+          }
+          matches.forEach(value => selected.add(value));
+        });
+        return uploadedSchedules.filter(item => selected.has(item.cohort));
+      }
+
       function populateCohortDropdown() {
         const select = document.getElementById('classSelect');
         if (!select) return;
@@ -699,9 +727,9 @@ window.UniCotTimetable = (() => {
         document.getElementById('detailVenue').textContent = clicked.needsVenue ? 'Not added yet' : clicked.venue;
         const editBtn = document.getElementById('btnEditTemp');
         if (editBtn) editBtn.style.display = clicked.temp ? 'block' : 'none';
-        const revertPermanentBtn = document.getElementById('btnRevertPermanentSwitch');
-        if (revertPermanentBtn) {
-          revertPermanentBtn.style.display = CAN_MANAGE && clicked.swapType === 'permanent' ? 'block' : 'none';
+        const restoreScheduleBtn = document.getElementById('btnRestoreOriginalSchedule');
+        if (restoreScheduleBtn) {
+          restoreScheduleBtn.style.display = CAN_MANAGE && ['permanent', 'temporary'].includes(clicked.swapType) ? 'block' : 'none';
         }
         document.getElementById('detailStatus').textContent =
           clicked.status === 'KIPO' ? 'KIPINDI KIPO' : clicked.status === 'HAKIPO' ? 'HAKIPO' : 'Scheduled';
@@ -748,10 +776,10 @@ window.UniCotTimetable = (() => {
         }
       }
 
-      function revertPermanentSwitch() {
+      function restoreOriginalSchedule() {
         if (!CAN_MANAGE || !state.activeScheduleId) return;
         const selected = state.schedules.find(item => item.id === state.activeScheduleId);
-        if (!selected || selected.swapType !== 'permanent') return;
+        if (!selected || !['permanent', 'temporary'].includes(selected.swapType)) return;
         const pair = selected.swapPairId
           ? state.schedules.filter(item => item.swapPairId === selected.swapPairId)
           : [selected];
@@ -768,7 +796,7 @@ window.UniCotTimetable = (() => {
         persistData();
         render();
         closeModals();
-        showToast('Permanent schedule restored to its original time.', 'success');
+        showToast('Schedule restored to its original time.', 'success');
       }
 
       function enterSwitchMode() {
@@ -1896,7 +1924,7 @@ window.UniCotTimetable = (() => {
             permanent.forEach(switched => {
               const originalDay = switched.originalDay || switched.day;
               const originalStart = Number(switched.originalStartSlot ?? switched.startSlot);
-              const matches = defaults.filter(item => !used.has(item) && item.cohort === switched.cohort && item.code === switched.code && item.title === switched.title && item.day === originalDay && Number(item.startSlot) === originalStart);
+              const matches = defaults.filter(item => !used.has(item) && resetCohortIdentity(item.cohort) === resetCohortIdentity(switched.cohort) && item.code === switched.code && item.title === switched.title && item.day === originalDay && Number(item.startSlot) === originalStart);
               if (matches.length !== 1) throw new Error(`Could not safely preserve permanent switch for ${switched.code}. No timetable changes were reset.`);
               const baseline = matches[0];
               used.add(baseline);
@@ -1933,9 +1961,8 @@ window.UniCotTimetable = (() => {
               if (!sourceResponse.ok) throw await timetableResponseError(sourceResponse, 'The uploaded timetable could not be downloaded for reset.');
               const workbook = XLSX.read(new Uint8Array(await sourceResponse.arrayBuffer()), { type: 'array' });
               const parsed = parseNitExcelWorkbook(workbook, payload.source.student_sheet_name || '');
-              const cohorts = new Set(state.schedules.map(item => item.cohort));
-              schedules = parsed.schedules.filter(item => cohorts.has(item.cohort));
-              if (!schedules.length) throw new Error('The uploaded timetable no longer contains the currently configured cohort. Nothing was reset.');
+              schedules = selectUploadedCohortsForReset(state.schedules, parsed.schedules);
+              if (!schedules.length) throw new Error('No configured cohorts were found in the uploaded timetable. Nothing was reset.');
               title = parsed.institutionTitle;
               label = payload.source.filename || 'Founder timetable';
               venues = parsed.venues || [];
@@ -1950,11 +1977,15 @@ window.UniCotTimetable = (() => {
             state.venues = Array.from(new Set([...venues, ...DEFAULT_VENUES]));
             state.lastSundayReview = null;
             state.cohortFilter = '';
+            const restoredSelectedCohort = state.schedules.find(item => item.cohort === previous.cohort)?.cohort
+              || state.schedules.find(item => resetCohortIdentity(item.cohort) === resetCohortIdentity(previous.cohort))?.cohort
+              || state.schedules[0]?.cohort
+              || '';
             if (DEMO_MODE) {
-              state.cohort = state.schedules.some(item => item.cohort === previous.cohort) ? previous.cohort : (state.schedules[0]?.cohort || '');
+              state.cohort = restoredSelectedCohort;
               window.UniCotDemoStorage.remove(DEMO_STORAGE_KEY);
             } else {
-              state.cohort = state.schedules.some(item => item.cohort === previous.cohort) ? previous.cohort : (state.schedules[0]?.cohort || '');
+              state.cohort = restoredSelectedCohort;
               state.sourceVersion = sourceVersion;
             }
             state.switchSourceId = null;
@@ -2002,8 +2033,8 @@ window.UniCotTimetable = (() => {
         const clearStatusBtn = document.getElementById('btnClearStatus');
         if (clearStatusBtn) clearStatusBtn.addEventListener('click', clearScheduleStatus);
         document.getElementById('btnStartSwitch').addEventListener('click', enterSwitchMode);
-        const revertPermanentBtn = document.getElementById('btnRevertPermanentSwitch');
-        if (revertPermanentBtn) revertPermanentBtn.addEventListener('click', revertPermanentSwitch);
+        const restoreScheduleBtn = document.getElementById('btnRestoreOriginalSchedule');
+        if (restoreScheduleBtn) restoreScheduleBtn.addEventListener('click', restoreOriginalSchedule);
         document.getElementById('btnQuickVenue').addEventListener('click', () => {
           const id = state.activeScheduleId;
           closeModals();

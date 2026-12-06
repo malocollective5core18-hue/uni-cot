@@ -1914,10 +1914,106 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
         timetable_scripts = (settings.BASE_DIR / 'templates' / 'timetable' / '_scripts.html').read_text()
         self.assertIn('id="undoBtn"', timetable_content)
         self.assertIn('id="resetBtn"', timetable_content)
-        self.assertIn('id="btnRevertPermanentSwitch"', timetable_content)
-        self.assertIn('function revertPermanentSwitch()', timetable_scripts)
+        self.assertIn('id="btnRestoreOriginalSchedule"', timetable_content)
+        self.assertIn('function restoreOriginalSchedule()', timetable_scripts)
+        self.assertIn("['permanent', 'temporary'].includes(clicked.swapType)", timetable_scripts)
         self.assertIn("classList.add('timetable-section-open')", source)
         self.assertIn("classList.remove('timetable-section-open'", source)
+
+    def test_timetable_reset_matches_cohort_format_safely(self):
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('Node.js is required to execute timetable cohort matching.')
+        source = (settings.BASE_DIR / 'templates' / 'timetable' / '_scripts.html').read_text()
+
+        def extract_function(name):
+            start = source.index(f'function {name}(')
+            opening = source.index('{', start)
+            depth = 0
+            for index in range(opening, len(source)):
+                if source[index] == '{': depth += 1
+                elif source[index] == '}':
+                    depth -= 1
+                    if depth == 0: return source[start:index + 1]
+            self.fail(f'Could not extract {name}()')
+
+        functions = '\n'.join(extract_function(name) for name in (
+            'resetCohortIdentity', 'resetCohortLabel', 'selectUploadedCohortsForReset',
+        ))
+        harness = r'''
+const assert = require('node:assert/strict');
+'''
+        scenario = r'''
+const current = [{ cohort: 'CICT (140)' }, { cohort: 'DCIT (75)' }];
+const uploaded = [{ cohort: 'CICT(140)', id: 1 }, { cohort: 'DCIT (75)', id: 2 }, { cohort: 'BAE (54)', id: 3 }];
+assert.deepEqual(selectUploadedCohortsForReset(current, uploaded).map(item => item.id), [1, 2]);
+const revisedSize = [{ cohort: 'CICT (148)', id: 4 }];
+assert.deepEqual(selectUploadedCohortsForReset([{ cohort: 'CICT(140)' }], revisedSize), revisedSize);
+assert.throws(
+  () => selectUploadedCohortsForReset([{ cohort: 'CICT (149)' }], [{ cohort: 'CICT (140)' }, { cohort: 'CICT (148)' }]),
+  /no unique match/,
+);
+console.log('timetable reset cohort matching passed');
+'''
+        result = subprocess.run(
+            [node, '-e', harness + '\n' + functions + '\n' + scenario],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
+        self.assertIn('cohort matching passed', result.stdout)
+
+    def test_timetable_restore_action_reverts_temporary_and_permanent_pairs(self):
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('Node.js is required to execute timetable restore behavior.')
+        source = (settings.BASE_DIR / 'templates' / 'timetable' / '_scripts.html').read_text()
+        start = source.index('function restoreOriginalSchedule(')
+        opening = source.index('{', start)
+        depth = 0
+        for index in range(opening, len(source)):
+            if source[index] == '{': depth += 1
+            elif source[index] == '}':
+                depth -= 1
+                if depth == 0:
+                    restore_function = source[start:index + 1]
+                    break
+        else:
+            self.fail('Could not extract restoreOriginalSchedule()')
+        harness = r'''
+const assert = require('node:assert/strict');
+let CAN_MANAGE = true;
+let state;
+function pushHistory() {}
+function persistData() {}
+function render() {}
+function closeModals() {}
+function showToast() {}
+'''
+        scenarios = r'''
+for (const swapType of ['temporary', 'permanent']) {
+  state = { activeScheduleId: 'a', schedules: [
+    { id: 'a', swapType, swapPairId: 'pair', day: 'Wednesday', startSlot: 4, originalDay: 'Monday', originalStartSlot: 2 },
+    { id: 'b', swapType, swapPairId: 'pair', day: 'Monday', startSlot: 2, originalDay: 'Wednesday', originalStartSlot: 4 },
+  ] };
+  restoreOriginalSchedule();
+  assert.equal(state.schedules[0].day, 'Monday');
+  assert.equal(state.schedules[0].startSlot, 2);
+  assert.equal(state.schedules[1].day, 'Wednesday');
+  assert.equal(state.schedules[1].startSlot, 4);
+  for (const item of state.schedules) {
+    assert.equal(item.swapType, undefined);
+    assert.equal(item.swapPairId, undefined);
+    assert.equal(item.originalDay, undefined);
+  }
+}
+console.log('temporary and permanent schedule restore passed');
+'''
+        result = subprocess.run(
+            [node, '-e', harness + '\n' + restore_function + '\n' + scenarios],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
+        self.assertIn('schedule restore passed', result.stdout)
 
     def test_timetable_navigation_permission_flow_executes_without_global_permission(self):
         node = shutil.which('node')
@@ -2145,9 +2241,9 @@ function showTemporaryMessage() {}
         rendered = response.content.decode()
         self.assertIn('class="topbar">', rendered)
         self.assertIn('id="resetBtn" title="Reset non-permanent changes"', rendered)
-        self.assertIn('id="btnRevertPermanentSwitch"', rendered)
-        self.assertIn('function revertPermanentSwitch()', rendered)
-        self.assertIn('Permanent switches will be kept.', rendered)
+        self.assertIn('id="btnRestoreOriginalSchedule"', rendered)
+        self.assertIn('function restoreOriginalSchedule()', rendered)
+        self.assertIn('Schedule restored to its original time.', rendered)
         self.assertNotIn('#timetableDashboardSection.timetable-manager.real-tenant #resetBtn{display:none!important}', rendered)
         admin_template = (settings.BASE_DIR / 'templates' / 'system_index.html').read_text()
         self.assertIn('id="adminTenantSlug" placeholder="Matched to your owner account" readonly', admin_template)
