@@ -1033,12 +1033,14 @@
     }
 
     #timetableDashboardSection .exam-download-panel[hidden]{display:none!important}
+    #timetableDashboardSection .manager-cohort-overview{margin-top:5px;font-size:10px;color:var(--text-secondary)}#timetableDashboardSection .manager-cohort-overview summary{display:inline-flex;align-items:center;gap:6px;cursor:pointer;list-style:none;border:1px solid var(--border-hairline);border-radius:999px;padding:3px 9px;background:var(--bg-surface)}#timetableDashboardSection .manager-cohort-overview summary::-webkit-details-marker{display:none}#timetableDashboardSection .manager-cohort-overview summary::before{content:'+';font-weight:800;color:var(--accent-blue)}#timetableDashboardSection .manager-cohort-overview[open] summary::before{content:'−'}#timetableDashboardSection .selected-cohort-period{display:inline-block;margin:4px 0 0 6px;padding:3px 7px;border-radius:999px;font-size:9px;font-weight:800;vertical-align:middle}#timetableDashboardSection .selected-cohort-period.is-present{background:#15803d;color:#fff}#timetableDashboardSection .selected-cohort-period.is-alternate{background:#ca8a04;color:#1f2937}#timetableDashboardSection .selected-cohort-period.is-cancelled{background:#b91c1c;color:#fff}
     #timetableDashboardSection.timetable-manager .cohort-filter-pill,#timetableDashboardSection.timetable-manager .cohort-select-pill{display:flex!important}#timetableDashboardSection.timetable-manager #cohortSearch,#timetableDashboardSection.timetable-manager label[for="cohortSearch"],#timetableDashboardSection.timetable-manager #classSelect,#timetableDashboardSection.timetable-manager label[for="classSelect"]{display:block!important}
     #timetableDashboardSection .exam-download-button[aria-busy="true"]::after{content:"";display:inline-block;width:11px;height:11px;margin-left:7px;vertical-align:-1px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:exam-download-spin .7s linear infinite}
     #timetableDashboardSection #examDownloadStatus{flex-basis:100%;min-height:1em;color:var(--text-secondary);font-size:.72rem;line-height:1.4;overflow-wrap:anywhere}
     #timetableDashboardSection #examDownloadStatus[hidden]{display:none!important}
     #timetableDashboardSection #examDownloadStatus[data-state="error"]{color:#ef4444}
     #timetableDashboardSection #examDownloadStatus[data-state="success"]{color:#16a34a}
+    @media print{#timetableDashboardSection .manager-cohort-overview,#timetableDashboardSection .selected-cohort-period{display:none!important}}
     @keyframes exam-download-spin{to{transform:rotate(360deg)}}
     @media(prefers-reduced-motion:reduce){#timetableDashboardSection .exam-download-button[aria-busy="true"]::after{animation-duration:1.5s}}
 </style>
