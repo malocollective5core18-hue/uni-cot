@@ -1908,7 +1908,14 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
         self.assertNotIn('scheduleManagementFrame', source)
         self.assertNotIn('uni-cot-timetable-frame-height', source)
         opener = source[source.index('async function openScheduleManagement()'):source.index('async function openSystemSettings()')]
-        self.assertLess(opener.index("ensureOwnerAdminSectionAccess('Schedule and Venue Management')"), opener.index('activateIntegratedTimetable(true)'))
+        self.assertLess(opener.index("ensureOwnerAdminSectionAccess('Schedule and Venue Management')"), opener.index('activateIntegratedTimetable(true, false)'))
+        self.assertLess(opener.index('await timetable.setManagementAccess(true)'), opener.index('activateIntegratedTimetable(true, false)'))
+        timetable_content = (settings.BASE_DIR / 'templates' / 'timetable' / '_content.html').read_text()
+        timetable_scripts = (settings.BASE_DIR / 'templates' / 'timetable' / '_scripts.html').read_text()
+        self.assertIn('id="undoBtn"', timetable_content)
+        self.assertIn('id="resetBtn"', timetable_content)
+        self.assertIn('id="btnRevertPermanentSwitch"', timetable_content)
+        self.assertIn('function revertPermanentSwitch()', timetable_scripts)
         self.assertIn("classList.add('timetable-section-open')", source)
         self.assertIn("classList.remove('timetable-section-open'", source)
 
@@ -1920,7 +1927,9 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
         module_source = (settings.BASE_DIR / 'templates' / 'timetable' / '_scripts.html').read_text()
 
         def extract_function(name):
-            start = source.index(f'async function {name}(')
+            async_signature = f'async function {name}('
+            signature = async_signature if async_signature in source else f'function {name}('
+            start = source.index(signature)
             opening = source.index('{', start)
             depth = 0
             for index in range(opening, len(source)):
@@ -1959,7 +1968,7 @@ const document = { getElementById: (id) => id === 'timetablePermissionNotice'
   : id === 'timetablePermissionMessage' ? { set textContent(value) {} }
   : { classList: { remove() {} } } };
 async function ensureOwnerAdminSectionAccess() { gateChecks++; return ownerGate; }
-function activateIntegratedTimetable(edit) { if (edit) managementOpened = true; else readerOpened = true; }
+function activateIntegratedTimetable(edit) { calls.push(['open', edit]); if (edit) managementOpened = true; else readerOpened = true; }
 let timetableHistoryNavigation = false;
 '''
         scenarios = r'''
@@ -1974,10 +1983,12 @@ let timetableHistoryNavigation = false;
   assert.equal(readerOpened, true); assert.equal(managerGranted, false);
 
   // The dedicated admin card gates access and enables management after authorization.
-  readerOpened = false; ownerGate = true;
+  readerOpened = false; ownerGate = true; calls.length = 0;
   await openScheduleManagement();
   assert.equal(gateChecks, 1); assert.equal(managementOpened, true);
   assert.equal(managerGranted, true); assert.equal(noticeShown, false);
+  assert.deepEqual(calls[0], ['set', true]);
+  assert.deepEqual(calls[1], ['open', true]);
 
   // A server-authorized platform admin bypasses the tenant-owner login gate.
   IS_OWNER_TENANT_CONTEXT = true; canManage = true; ownerSession = false; gateChecks = 0;

@@ -13333,7 +13333,7 @@ async function openCardManagement() {
 let timetableReturnToAdmin = false;
 let timetableHistoryNavigation = false;
 
-function activateIntegratedTimetable(returnToAdmin = false) {
+function activateIntegratedTimetable(returnToAdmin = false, initialize = true) {
   timetableReturnToAdmin = returnToAdmin;
   const section = document.getElementById('timetableDashboardSection');
   if (!section) return;
@@ -13345,7 +13345,7 @@ function activateIntegratedTimetable(returnToAdmin = false) {
   timetableHistoryNavigation = false;
   const printStyle = document.getElementById('timetablePrintPageStyle');
   if (printStyle) printStyle.media = 'print';
-  if (window.UniCotTimetable) void window.UniCotTimetable.init();
+  if (initialize && window.UniCotTimetable) void window.UniCotTimetable.init();
 }
 
 async function openTimetableShortcut() {
@@ -13358,14 +13358,22 @@ async function openScheduleManagement() {
   const timetable = window.UniCotTimetable;
   const hasServerGrantedManagement = timetable?.hasManagementAccess?.() === true;
   if (!hasServerGrantedManagement && !(await ensureOwnerAdminSectionAccess('Schedule and Venue Management'))) return;
+
+  // Verify owner access and set manager mode before showing the integrated
+  // component. activateIntegratedTimetable() otherwise starts its default
+  // initialization in the server-rendered reader mode, which can race the
+  // permission transition and leave the admin controls hidden.
+  const managementGranted = Boolean(
+    timetable && await timetable.setManagementAccess(true)
+  );
   document.getElementById('adminDashboard')?.classList.remove('active');
-  activateIntegratedTimetable(true);
+  activateIntegratedTimetable(true, false);
   const permissionNotice = document.getElementById('timetablePermissionNotice');
-  if (timetable && !(await timetable.setManagementAccess(true))) {
+  if (!managementGranted) {
     if (permissionNotice) permissionNotice.hidden = false;
     const message = document.getElementById('timetablePermissionMessage');
-    const diagnostic = timetable.getManagementAccessError?.();
-    if (message && diagnostic) message.textContent = diagnostic;
+    const diagnostic = timetable?.getManagementAccessError?.();
+    if (message) message.textContent = diagnostic || 'Timetable management could not be initialized. Reload this page and try again.';
   } else if (permissionNotice) {
     permissionNotice.hidden = true;
   }

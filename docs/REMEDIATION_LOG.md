@@ -1,5 +1,14 @@
 # Remediation Log
 
+## Enter timetable manager mode before opening the integrated admin view (2026-12-06)
+
+- Finding: `release/production-lightweight-admin` already includes the Reset, Undo, and permanent-switch restore control markup and handlers from `fca66c0`. The integrated admin card first called `activateIntegratedTimetable(true)`, which launched `UniCotTimetable.init()` without waiting. For tenant pages initially rendered in reader mode, the admin card then separately performed the owner permission check and switched CSS/state to manager mode. The two asynchronous initialization paths could race, leaving `.timetable-reader` active; that mode explicitly hides Reset and Undo.
+- Change: The Schedule and Venue Management card now completes the server-backed `setManagementAccess(true)` transition before displaying the integrated timetable, then opens the section without starting a competing initialization. Denied access still fails closed in reader mode and displays the permission diagnostic. Added a clear message if the timetable controller is unavailable, plus tests asserting permission-before-open ordering and the presence of the three requested controls/restore handler.
+- Files touched: `templates/system_index.html`, `mysite/core/tests.py`, `docs/REMEDIATION_LOG.md`.
+- Before/after evidence: Before, the admin route started reader-mode initialization and owner authorization concurrently. After, the code awaits the owner session gate and server timetable authorization before revealing the view; manager CSS and `CAN_MANAGE` are set by the existing API-validated method before the admin view opens.
+- Verification: Both targeted timetable navigation tests passed. `compileall`, `manage.py check`, `makemigrations --check --dry-run`, and `git diff --check` passed. `manage.py check --deploy` completed with six expected warnings for the local dummy settings. The full 303-test suite could not start because PostgreSQL is unavailable (`OperationalError` while creating the test database); migration history consistency could not be checked for the same reason.
+- Remaining risk: No production browser session or Render runtime was available; actual live behavior still needs verification after deploying this branch. This fix does not weaken server-side authorization.
+
 ## Create lightweight admin release branch and defer Properties UI work (2026-12-05)
 
 - Finding: The requested handoff branch is a descendant of `origin/admin-controller-fix` at `0d6a937`, so its full history can be fast-forwarded without changing either source branch. In the Properties view, two active Supabase CDN versions were loaded despite no remaining Supabase call sites; all four hidden admin tables were rendered together; property images loaded eagerly; and direct admin entry also built the public gallery before finishing authorization. The API supports 100-row pages, but loading all pages for every public visitor would make normal page loads heavier.
