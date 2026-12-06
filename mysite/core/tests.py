@@ -1949,6 +1949,7 @@ const assert = require('node:assert/strict');
 const XLSX = require({xlsx_path});
 const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 const DEFAULT_VENUES = [];
+const TIME_SLOTS = Array.from({{ length: 14 }}, (_, index) => index);
 const state = {{ institutionTitle: '' }};
 '''
         scenario = r'''
@@ -1987,6 +1988,64 @@ console.log('multi-cohort footer parsing passed');
         )
         self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
         self.assertIn('multi-cohort footer parsing passed', result.stdout)
+
+    def test_timetable_parser_maps_sparse_excel_columns_to_hour_slots(self):
+        node = shutil.which('node')
+        if not node:
+            self.skipTest('Node.js is required to execute timetable workbook parsing.')
+        source = (settings.BASE_DIR / 'templates' / 'timetable' / '_scripts.html').read_text()
+
+        def extract_function(name):
+            start = source.index(f'function {name}(')
+            opening = source.index('{', start)
+            depth = 0
+            for index in range(opening, len(source)):
+                if source[index] == '{': depth += 1
+                elif source[index] == '}':
+                    depth -= 1
+                    if depth == 0: return source[start:index + 1]
+            self.fail(f'Could not extract {name}()')
+
+        functions = '\n'.join(extract_function(name) for name in (
+            'splitCodeAndTitle', 'timetableDayName', 'parseNitExcelWorkbook',
+        ))
+        xlsx_path = json.dumps(str(settings.BASE_DIR / 'mysite' / 'static' / 'vendor' / 'xlsx.full.min.js'))
+        harness = f'''
+const assert = require('node:assert/strict');
+const XLSX = require({xlsx_path});
+const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+const DEFAULT_VENUES = [];
+const TIME_SLOTS = Array.from({{ length: 14 }}, (_, index) => index);
+const state = {{ institutionTitle: '' }};
+'''
+        scenario = r'''
+const sheet = { '!ref': 'A1:U6', '!merges': [{ s: { r: 3, c: 13 }, e: { r: 3, c: 14 } }] };
+function put(row, column, value) { sheet[XLSX.utils.encode_cell({ r: row, c: column })] = { v: value }; }
+put(0, 0, 'NATIONAL INSTITUTE OF TRANSPORT TIMETABLE');
+put(1, 0, 'HDAE G (121)');
+const times = ['07:00-08:00', '08:00-09:00', '09:00-10:00', '10:00-11:00', '11:00-12:00', '12:00-13:00', '13:00-14:00', '14:00-15:00', '15:00-16:00', '16:00-17:00', '17:00-18:00', '18:00-19:00', '19:00-20:00', '20:00-21:00'];
+const physicalColumns = [1, 3, 5, 6, 7, 9, 11, 12, 13, 14, 15, 17, 19, 20];
+physicalColumns.forEach((column, index) => put(2, column, times[index]));
+put(3, 0, 'Monday');
+put(3, 13, 'AET 08101 Sparse-column merged lesson');
+put(3, 20, 'AET 08102 Last-hour lesson');
+put(4, 13, 'Lecturer A');
+put(5, 13, 'Room A');
+const workbook = { SheetNames: ['students'], Sheets: { students: sheet } };
+const parsed = parseNitExcelWorkbook(workbook, 'students');
+const merged = parsed.schedules.find(item => item.code === 'AET 08101');
+const lastHour = parsed.schedules.find(item => item.code === 'AET 08102');
+assert.deepEqual([merged.startSlot, merged.duration], [8, 2]);
+assert.deepEqual([lastHour.startSlot, lastHour.duration], [13, 1]);
+assert.ok(parsed.schedules.every(item => item.startSlot >= 0 && item.startSlot + item.duration <= 14));
+console.log('sparse timetable columns map to valid hour slots');
+'''
+        result = subprocess.run(
+            [node, '-e', harness + '\n' + functions + '\n' + scenario],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
+        self.assertIn('map to valid hour slots', result.stdout)
 
     def test_reset_preserves_permanent_switches_when_saved_cohort_was_collapsed(self):
         node = shutil.which('node')

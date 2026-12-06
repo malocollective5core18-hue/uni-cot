@@ -181,20 +181,23 @@ window.UniCotTimetable = (() => {
               }
               if (!dayHeight) dayHeight = Math.min(3, range.e.r - r + 1);
             }
-            if (!timeColumns.length) timeColumns = Array.from({length: Math.min(64, range.e.c - range.s.c)}, (_, index) => range.s.c + index + 1);
+            if (!timeColumns.length) timeColumns = Array.from({length: Math.min(TIME_SLOTS.length, range.e.c - range.s.c)}, (_, index) => range.s.c + index + 1);
 
             if (dayName === 'Sunday' && timeColumns.every(column => ['', '---', '-x-', '-'].includes(getCellText(r, column).toLowerCase()))) {
               r += dayHeight;
               continue;
             }
 
-            const firstSlotColumn = Math.min(...timeColumns);
-            const lastSlotColumn = Math.max(...timeColumns);
             for (const c of timeColumns) {
               if (coveredByHorizontalMerge.has(`${r},${c}`)) continue;
 
+              const startSlot = timeColumns.indexOf(c);
+              if (startSlot < 0 || startSlot >= TIME_SLOTS.length) continue;
               const cellMerge = mergeSpanMap.get(`${r},${c}`);
-              const duration = cellMerge ? Math.min(cellMerge.colSpan, lastSlotColumn - c + 1) : 1;
+              const mergedSlots = cellMerge
+                ? timeColumns.filter(column => column >= c && column < c + cellMerge.colSpan).length
+                : 1;
+              const duration = Math.min(Math.max(1, mergedSlots), TIME_SLOTS.length - startSlot);
 
               const lines = [];
               for (let dr = 0; dr < dayHeight; dr++) {
@@ -218,7 +221,7 @@ window.UniCotTimetable = (() => {
                   title,
                   lecturer,
                   day: dayName,
-                  startSlot: c - firstSlotColumn,
+                  startSlot,
                   duration,
                   venue,
                   status: null

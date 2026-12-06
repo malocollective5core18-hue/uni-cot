@@ -1,5 +1,14 @@
 # Remediation Log
 
+## Map sparse workbook columns to timetable hour slots (2026-12-06)
+
+- Finding: The supplied Render log shows the owner check and source workbook endpoints returning HTTP 200, followed by `PUT /api/timetable/state/` returning HTTP 400. The server rejects any schedule outside 14 slots (07:00–21:00). Reproducing the parser against the local 2026/2027 updated workbook showed that the HDAE timetable has 14 time headers in non-contiguous worksheet columns (for example B, D, F, G, H, J, L, M, N, O, P, R, T, U). The parser calculated `startSlot` as `physicalColumn - firstTimeColumn`; that produced slot 19 for the final 20:00 hour. The same workbook generated 62 out-of-range entries.
+- Change: Resolve `startSlot` by the entry's index in the detected ordered time-column list. Calculate merged lesson duration by counting actual time columns inside the merge span. Cap the no-header fallback grid at the 14 supported hours. Reset continues restoring all parsed cohorts and retains its multi-cohort footer boundary fix.
+- Files touched: `templates/timetable/_scripts.html`, `mysite/core/tests.py`, `docs/REMEDIATION_LOG.md`.
+- Before/after evidence: Before, the actual sample produced 2,807 entries across 207 cohorts with 62 invalid slot/duration pairs, including start slots 14, 16, and 19. After, it still produces 2,807 entries across 207 cohorts and has zero entries outside the API's 14-slot limit. Added a synthetic sparse-column regression covering a two-hour merged lesson and the final 20:00–21:00 slot.
+- Verification: `.venv/bin/python -m compileall -q .`, `manage.py check`, `makemigrations --check --dry-run`, and `git diff --check` passed. Four focused timetable tests passed. `check --deploy` completed with five security warnings under local development settings. The full 307-test suite could not create its PostgreSQL test database because no local PostgreSQL connection is available; migration-history consistency could not be checked for the same reason.
+- Remaining risk: The exact production workbook bytes were not available from the Render access log; the local institution sample reproduces the same course layout and sparse-header behavior. Production save success still needs verification after deployment.
+
 ## Prevent Reset from collapsing workbook cohorts after FET footers (2026-12-06)
 
 - Finding: The tenant logs show a successful 654,971-byte timetable state response; the supplied timetable output places unrelated course prefixes under `BAE (60)`. Reproducing the reset parser against the local 2026/2027 updated workbook confirmed the cause: when estimating an unmerged Sunday row height, it scanned through the FET footer and next cohort heading, then skipped the new section header. The parser assigned all 2,787 entries to the first cohort. Reset also filtered the parsed source against the saved state's cohort labels, which would retain that already-collapsed single cohort after a reset.
