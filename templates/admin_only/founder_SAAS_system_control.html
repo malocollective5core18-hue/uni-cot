@@ -1625,6 +1625,25 @@ body.fc-active {
           </div>
         </section>
 
+        <section class="fc-priority-box" aria-labelledby="landing-cart-settings-title" style="margin:22px 0;padding:18px">
+          <div class="fc-pbox-header"><span class="chip chip-warn">Pro Button</span><span class="fc-pbox-title" id="landing-cart-settings-title">Landing page floating cart</span></div>
+          <p class="fc-pstep-body" style="margin:8px 0 14px">Manage the public landing page cart button and its visual effects.</p>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;align-items:end">
+            <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="landingCartEnabled"> Show floating button on landing page</label>
+            <label for="landingCartUrl">Destination HTTPS URL<input id="landingCartUrl" type="url" inputmode="url" placeholder="https://example.com/store" autocomplete="url" style="display:block;width:100%;margin-top:5px;padding:9px;border-radius:8px"></label>
+            <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="landingCartEffectsEnabled"> Enable button effects</label>
+          </div>
+          <fieldset style="margin-top:14px;padding:12px;border:1px solid var(--c-border);border-radius:10px"><legend>Individual effects</legend><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px">
+            <label><input type="checkbox" data-cart-effect="floating_movement"> Floating movement</label>
+            <label><input type="checkbox" data-cart-effect="auto_colour"> Automatic colour transformation</label>
+            <label><input type="checkbox" data-cart-effect="luminous_ring"> Luminous outer ring</label>
+            <label><input type="checkbox" data-cart-effect="hover_effects"> Hover effects</label>
+            <label><input type="checkbox" data-cart-effect="idle_animation"> Subtle idle animation</label>
+          </div></fieldset>
+          <div class="fc-btn-row" style="align-items:center;margin-top:14px"><button class="btn btn-primary" type="button" id="landingCartSave">Save Changes</button><span id="landingCartStatus" role="status" aria-live="polite">Loading saved configuration…</span></div>
+          <p id="landingCartCurrentDestination" class="fc-pstep-body" style="margin-top:8px"></p>
+        </section>
+
         <!-- Metrics -->
         <div class="fc-metrics">
           <div class="fc-metric">
@@ -2940,6 +2959,32 @@ body.fc-active {
       if (window.confirm('Delete the ' + type.toUpperCase() + ' examination timetable?')) updateFounderExamTimetable(type, 'DELETE');
     });
   });
+})();
+</script>
+<script>
+(function(){
+  'use strict';
+  var api='/api/founder/landing-cart-button/';
+  var enabled=document.getElementById('landingCartEnabled'),url=document.getElementById('landingCartUrl');
+  var globalEffects=document.getElementById('landingCartEffectsEnabled'),save=document.getElementById('landingCartSave');
+  var status=document.getElementById('landingCartStatus'),current=document.getElementById('landingCartCurrentDestination');
+  if(!save)return;
+  var effectInputs=Array.from(document.querySelectorAll('[data-cart-effect]'));
+  function csrf(){var m=document.cookie.match(/(?:^|; )csrftoken=([^;]+)/);return m?decodeURIComponent(m[1]):''}
+  function show(c){enabled.checked=!!c.enabled;url.value=c.destination_url||'';globalEffects.checked=!!c.effects_enabled;effectInputs.forEach(function(i){i.checked=!!(c.effects||{})[i.dataset.cartEffect]});current.textContent='Currently saved destination: '+(c.destination_url||'Not configured')}
+  function load(){fetch(api,{credentials:'same-origin',headers:{Accept:'application/json'}}).then(function(r){return r.json().then(function(p){if(!r.ok||!p.success)throw new Error(p.error||'Could not load settings');return p.data})}).then(function(c){show(c);status.textContent='Saved configuration loaded.'}).catch(function(e){status.textContent=e.message||'Could not load settings.'})}
+  save.addEventListener('click',function(){
+    var destination=url.value.trim();
+    if(destination&&!/^https:\/\//i.test(destination)){status.textContent='Destination must start with https://.';url.focus();return}
+    save.disabled=true;status.textContent='Saving…';
+    var effects={};effectInputs.forEach(function(i){effects[i.dataset.cartEffect]=i.checked});
+    fetch(api,{method:'PUT',credentials:'same-origin',headers:{'Content-Type':'application/json','Accept':'application/json','X-CSRFToken':csrf()},body:JSON.stringify({enabled:enabled.checked,destination_url:destination,effects_enabled:globalEffects.checked,effects:effects})})
+      .then(function(r){return r.json().then(function(p){if(!r.ok||!p.success)throw new Error(p.error||'Could not save settings');return p.data})})
+      .then(function(c){show(c);status.textContent='Settings saved successfully.'})
+      .catch(function(e){status.textContent=e.message||'Could not save settings.'})
+      .finally(function(){save.disabled=false});
+  });
+  load();
 })();
 </script>
 {% endblock %}

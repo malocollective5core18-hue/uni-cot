@@ -11,6 +11,7 @@
 <script src="{% static 'vendor/xlsx.full.min.js' %}" defer></script>
 <script src="{% static 'js/public-timetable-demo.js' %}" defer></script>
 {% include "timetable/_styles.html" %}
+{% if not is_tenant_system %}<link rel="stylesheet" href="{% static 'css/floating-cart.css' %}">{% endif %}
 
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css">
@@ -15140,5 +15141,12 @@ async function setRegistrationMethod(method, tableName = null) {
 </script>
 
 {% include "timetable/_scripts.html" %}
+{% if not is_tenant_system %}
+<a id="landing-cart-button" class="landing-cart" href="#" aria-label="Explore the UNI-COT store" hidden data-config-url="{% url 'api_public_landing_cart_button' %}" data-effects="off" data-float="off" data-colour="off" data-ring="off" data-hover="off" data-idle="off">
+  <span class="landing-cart__label">Explore the UNI-COT store</span>
+  <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 4h2.2l2.3 11h10.3l2.4-8H6"/><circle cx="9" cy="19.5" r="1.4"/><circle cx="16.5" cy="19.5" r="1.4"/></svg>
+</a>
+<script src="{% static 'js/landing-cart.js' %}" defer></script>
+{% endif %}
 </body>
 </html>

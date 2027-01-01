@@ -3715,6 +3715,202 @@ def api_signup_setting(request, *args, **kwargs):
 
 
 # ---------------------------------------------------------------------------
+# Landing floating cart button (public config + founder control)
+# ---------------------------------------------------------------------------
+
+LANDING_CART_BUTTON_SETTING_KEY = 'landing_floating_cart_button'
+LANDING_CART_BUTTON_DEFAULT = {
+    'enabled': False,
+    'destination_url': '',
+    'effects_enabled': True,
+    'effects': {
+        'floating_movement': True,
+        'auto_colour': True,
+        'luminous_ring': True,
+        'hover_effects': True,
+        'idle_animation': True,
+    },
+}
+LANDING_CART_BUTTON_EFFECT_KEYS = (
+    'floating_movement',
+    'auto_colour',
+    'luminous_ring',
+    'hover_effects',
+    'idle_animation',
+)
+
+
+def _default_landing_cart_button_config():
+    return {
+        'enabled': LANDING_CART_BUTTON_DEFAULT['enabled'],
+        'destination_url': LANDING_CART_BUTTON_DEFAULT['destination_url'],
+        'effects_enabled': LANDING_CART_BUTTON_DEFAULT['effects_enabled'],
+        'effects': dict(LANDING_CART_BUTTON_DEFAULT['effects']),
+    }
+
+
+def _normalize_landing_cart_destination_url(raw_value):
+    value = str(raw_value or '').strip()
+    if not value:
+        return '', None
+    if any(ch.isspace() for ch in value) or any(ord(ch) < 32 for ch in value):
+        return '', 'Destination URL must be a valid HTTPS URL.'
+    from urllib.parse import urlsplit
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return '', 'Destination URL must be a valid HTTPS URL.'
+    scheme = (parts.scheme or '').lower()
+    if scheme != 'https':
+        return '', 'Destination URL must start with https://.'
+    if not parts.netloc or parts.username or parts.password:
+        return '', 'Destination URL must be a valid HTTPS URL.'
+    # Reject obviously unsafe/invalid host forms.
+    try:
+        hostname = (parts.hostname or '').strip().lower()
+        parts.port  # Accessing port validates that any explicit port is numeric and in range.
+    except ValueError:
+        return '', 'Destination URL must be a valid HTTPS URL.'
+    if not hostname or '..' in hostname:
+        return '', 'Destination URL must be a valid HTTPS URL.'
+    return value, None
+
+
+def _coerce_bool(value, default=False):
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in {'true', '1', 'yes', 'on'}:
+            return True
+        if lowered in {'false', '0', 'no', 'off', ''}:
+            return False
+    if isinstance(value, (int, float)):
+        return bool(value)
+    return default
+
+
+def _normalize_landing_cart_button_config(raw_value):
+    config = _default_landing_cart_button_config()
+    if not isinstance(raw_value, dict):
+        return config
+    config['enabled'] = _coerce_bool(raw_value.get('enabled'), config['enabled'])
+    destination_url, _error = _normalize_landing_cart_destination_url(raw_value.get('destination_url', ''))
+    # Public/read normalization is forgiving: invalid stored URL is treated as empty.
+    config['destination_url'] = destination_url
+    config['effects_enabled'] = _coerce_bool(raw_value.get('effects_enabled'), config['effects_enabled'])
+    raw_effects = raw_value.get('effects')
+    if isinstance(raw_effects, dict):
+        for key in LANDING_CART_BUTTON_EFFECT_KEYS:
+            config['effects'][key] = _coerce_bool(raw_effects.get(key), config['effects'][key])
+    # A button without a valid destination must never be exposed as enabled.
+    if not config['destination_url']:
+        config['enabled'] = False
+    return config
+
+
+def _load_landing_cart_button_config():
+    try:
+        with schema_context('public'):
+            setting = SystemSetting.objects.filter(
+                setting_key=LANDING_CART_BUTTON_SETTING_KEY,
+                created_by__isnull=True,
+            ).order_by('-updated_at', '-pk').first()
+            if not setting or not setting.setting_value:
+                return _default_landing_cart_button_config()
+            try:
+                raw = json.loads(setting.setting_value)
+            except (TypeError, ValueError):
+                return _default_landing_cart_button_config()
+            return _normalize_landing_cart_button_config(raw)
+    except Exception:
+        logger.exception('Could not load landing cart button config.')
+        return _default_landing_cart_button_config()
+
+
+def _save_landing_cart_button_config(config, *, updated_by=None):
+    payload = json.dumps(config, separators=(',', ':'), sort_keys=True)
+    with schema_context('public'):
+        setting = SystemSetting.objects.filter(
+            setting_key=LANDING_CART_BUTTON_SETTING_KEY,
+            created_by__isnull=True,
+        ).order_by('-updated_at', '-pk').first()
+        if setting is None:
+            setting = SystemSetting.objects.create(
+                setting_key=LANDING_CART_BUTTON_SETTING_KEY,
+                setting_value=payload,
+                setting_type='json',
+                description='Landing page floating cart button configuration',
+                created_by=None,
+                updated_by=updated_by,
+            )
+        else:
+            setting.setting_value = payload
+            setting.setting_type = 'json'
+            if not setting.description:
+                setting.description = 'Landing page floating cart button configuration'
+            setting.updated_by = updated_by
+            setting.save(update_fields=['setting_value', 'setting_type', 'description', 'updated_by', 'updated_at'])
+    return config
+
+
+def _validate_landing_cart_button_payload(body):
+    if not isinstance(body, dict):
+        return None, 'Invalid JSON payload.'
+    config = _default_landing_cart_button_config()
+    config['enabled'] = _coerce_bool(body.get('enabled'), config['enabled'])
+    destination_url, error = _normalize_landing_cart_destination_url(body.get('destination_url', ''))
+    if error:
+        return None, error
+    config['destination_url'] = destination_url
+    if config['enabled'] and not config['destination_url']:
+        return None, 'A valid HTTPS destination URL is required when the button is enabled.'
+    config['effects_enabled'] = _coerce_bool(body.get('effects_enabled'), config['effects_enabled'])
+    raw_effects = body.get('effects')
+    if raw_effects is None:
+        raw_effects = {}
+    if not isinstance(raw_effects, dict):
+        return None, 'Effects settings must be an object.'
+    for key in LANDING_CART_BUTTON_EFFECT_KEYS:
+        config['effects'][key] = _coerce_bool(raw_effects.get(key), config['effects'][key])
+    return config, None
+
+
+@require_http_methods(['GET'])
+def api_public_landing_cart_button(request, *args, **kwargs):
+    """Public read-only landing cart button config. No secrets, no auth."""
+    try:
+        config = _load_landing_cart_button_config()
+        return JsonResponse({'success': True, 'data': config})
+    except Exception:
+        logger.exception('api_public_landing_cart_button error')
+        return JsonResponse({'success': True, 'data': _default_landing_cart_button_config()})
+
+
+@require_http_methods(['GET', 'PUT'])
+def api_founder_landing_cart_button(request, *args, **kwargs):
+    """Founder-only read/write for the landing cart button config."""
+    if not is_public_founder_staff_request(request):
+        return JsonResponse({'success': False, 'error': 'Founder access required'}, status=403)
+    if request.method == 'GET':
+        return JsonResponse({'success': True, 'data': _load_landing_cart_button_config()})
+
+    try:
+        body = json.loads(request.body or '{}')
+    except json.JSONDecodeError:
+        return JsonResponse({'success': False, 'error': 'Invalid JSON payload'}, status=400)
+    config, error = _validate_landing_cart_button_payload(body)
+    if error:
+        return JsonResponse({'success': False, 'error': error}, status=400)
+    try:
+        saved = _save_landing_cart_button_config(config, updated_by=getattr(request.user, 'id', None))
+    except Exception:
+        logger.exception('api_founder_landing_cart_button save error')
+        return _unexpected_api_error()
+    return JsonResponse({'success': True, 'data': saved, 'message': 'Landing cart button settings saved.'})
+
+
+# ---------------------------------------------------------------------------
 # API — System Settings: storage links
 # ---------------------------------------------------------------------------
 

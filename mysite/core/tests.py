@@ -3436,6 +3436,62 @@ class SignupSettingDuplicateTests(CacheIsolationMixin, TestCase):
         self.assertEqual(latest.setting_value, 'true')
 
 
+class LandingCartButtonConfigTests(CacheIsolationMixin, TestCase):
+    def setUp(self):
+        self.factory = RequestFactory()
+
+    def test_public_config_is_read_only_and_uses_one_application_query(self):
+        request = self.factory.get('/api/public-landing-cart-button/')
+        request.tenant = SimpleNamespace(schema_name='public')
+        with assert_application_queries(self, application_queries=1, schema_switches=2):
+            response = views.api_public_landing_cart_button(request)
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(json.loads(response.content)['data']['enabled'])
+
+    def test_founder_save_persists_configuration_with_bounded_queries(self):
+        request = self.factory.put('/api/founder/landing-cart-button/', data=json.dumps({
+            'enabled': True,
+            'destination_url': 'https://example.com/store',
+            'effects_enabled': False,
+            'effects': {'floating_movement': True, 'auto_colour': False},
+        }), content_type='application/json')
+        request.tenant = SimpleNamespace(schema_name='public')
+        request.user = SimpleNamespace(id=9, is_authenticated=True, is_active=True, is_staff=True)
+        with assert_application_queries(self, application_queries=2, schema_switches=2):
+            response = views.api_founder_landing_cart_button(request)
+        payload = json.loads(response.content)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(payload['data']['destination_url'], 'https://example.com/store')
+        self.assertFalse(payload['data']['effects_enabled'])
+        self.assertTrue(payload['data']['effects']['floating_movement'])
+
+    def test_founder_save_rejects_unsafe_url_and_non_founder(self):
+        bad_url = self.factory.put('/api/founder/landing-cart-button/', data=json.dumps({
+            'enabled': True, 'destination_url': 'javascript:alert(1)',
+        }), content_type='application/json')
+        bad_url.tenant = SimpleNamespace(schema_name='public')
+        bad_url.user = SimpleNamespace(is_authenticated=True, is_active=True, is_staff=True)
+        with patch.object(views, 'is_public_founder_staff_request', return_value=True):
+            response = views.api_founder_landing_cart_button(bad_url)
+        self.assertEqual(response.status_code, 400)
+
+        bad_port = self.factory.put('/api/founder/landing-cart-button/', data=json.dumps({
+            'enabled': True, 'destination_url': 'https://example.com:not-a-port/store',
+        }), content_type='application/json')
+        bad_port.tenant = SimpleNamespace(schema_name='public')
+        bad_port.user = SimpleNamespace(is_authenticated=True, is_active=True, is_staff=True)
+        with patch.object(views, 'is_public_founder_staff_request', return_value=True):
+            response = views.api_founder_landing_cart_button(bad_port)
+        self.assertEqual(response.status_code, 400)
+
+        denied = self.factory.put('/api/founder/landing-cart-button/', data='{}', content_type='application/json')
+        denied.tenant = SimpleNamespace(schema_name='public')
+        denied.user = SimpleNamespace(is_authenticated=True, is_active=True, is_staff=False)
+        with patch.object(views, 'is_public_founder_staff_request', return_value=False):
+            response = views.api_founder_landing_cart_button(denied)
+        self.assertEqual(response.status_code, 403)
+
+
 class ExternalTableRecordRegistrationTests(CacheIsolationMixin, TestCase):
     def test_signup_endpoint_uses_bounded_queries(self):
         table = ExternalTable.objects.create(table_name="signup_query_budget")
