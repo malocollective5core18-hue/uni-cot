@@ -29,8 +29,10 @@ from .services import (
     _cohort_identity,
     exam_sources_metadata,
     extract_exam_timetable,
-    inspect_exam_workbook,
     normalize_cohort,
+    validate_exam_workbook,
+    validate_grid_against_source,
+    validate_rendered_exam_pdf,
 )
 
 
@@ -121,11 +123,29 @@ def _validate_upload(upload):
         raise ExamTimetableError('Examination workbooks must be 25 MB or smaller.')
     if not contents.startswith(b'PK\x03\x04'):
         raise ExamTimetableError('The uploaded file is not a valid .xlsx workbook.')
-    inspect_exam_workbook(contents)
     return filename, contents
 
 
-def _store_new_source_file(source_type, filename, contents, uploaded_by_id):
+def _validate_workbook_for_upload(contents, exam_type):
+    digest = hashlib.sha256(contents).hexdigest()
+    cache_key = f'exam-upload-validation:v1:{exam_type}:{digest}'
+    try:
+        cached = cache.get(cache_key)
+    except Exception:
+        cached = None
+    if isinstance(cached, dict) and cached.get('status') in {'GREEN', 'AMBER', 'RED'}:
+        summary = dict(cached)
+    else:
+        summary = validate_exam_workbook(contents, exam_type)
+        try:
+            cache.set(cache_key, summary, timeout=600)
+        except Exception:
+            pass
+    summary['sha256'] = digest
+    return summary
+
+
+def _store_new_source_file(source_type, filename, contents, uploaded_by_id, expected_sha256=None):
     field = FounderExamTimetableSource._meta.get_field('file')
     storage = field.storage
     path = f'system/exam_timetables/{source_type}-{uuid4().hex}.xlsx'
@@ -137,12 +157,28 @@ def _store_new_source_file(source_type, filename, contents, uploaded_by_id):
                 type=source_type,
             )
             old_name = source.file.name if source.file else None
+            previous_version = source.version
             source.file.name = stored_name
             source.original_filename = filename[:255]
-            source.version += 1
+            source.version = previous_version + 1
             source.uploaded_by_id = uploaded_by_id
             source.uploaded_at = timezone.now()
             source.save(update_fields=('file', 'original_filename', 'version', 'uploaded_by_id', 'uploaded_at'))
+            if expected_sha256:
+                try:
+                    with storage.open(stored_name, 'rb') as stored_file:
+                        stored_bytes = stored_file.read(MAX_UPLOAD_BYTES + 1)
+                except Exception as exc:
+                    raise ExamTimetableError(
+                        'The uploaded workbook could not be verified in storage; the previous timetable was preserved.'
+                    ) from exc
+                if (
+                    len(stored_bytes) > MAX_UPLOAD_BYTES
+                    or hashlib.sha256(stored_bytes).hexdigest() != expected_sha256
+                ):
+                    raise ExamTimetableError(
+                        'The stored workbook failed its integrity check; the previous timetable was preserved.'
+                    )
         transaction.on_commit(lambda: _delete_storage_file(storage, old_name))
     except Exception:
         _delete_storage_file(storage, stored_name)
@@ -182,8 +218,42 @@ def api_founder_exam_timetable_source(request, exam_type, *args, **kwargs):
                 return JsonResponse({'success': True, 'data': exam_sources_metadata()[exam_type]})
             if request.method == 'POST':
                 filename, contents = _validate_upload(request.FILES.get('file'))
-                _store_new_source_file(exam_type, filename, contents, request.user.id)
-                return JsonResponse({'success': True, 'data': exam_sources_metadata()[exam_type]})
+                summary = _validate_workbook_for_upload(contents, exam_type)
+                preview_only = str(request.POST.get('preview') or '').strip().lower() in {'1', 'true', 'yes'}
+                if summary['status'] == 'RED':
+                    codes = {issue.get('code') for issue in summary.get('issues', [])}
+                    http_status = 400 if codes & {'WORKBOOK_PARSE_FAILED', 'UNSUPPORTED_LAYOUT'} else 422
+                    return JsonResponse({
+                        'success': False,
+                        'error': summary['summary'],
+                        'validation': summary,
+                        'preserved': True,
+                    }, status=http_status)
+                if preview_only:
+                    return JsonResponse({
+                        'success': True,
+                        'preview': True,
+                        'validation': summary,
+                        'data': exam_sources_metadata()[exam_type],
+                    })
+                confirm_amber = str(request.POST.get('confirm_amber') or '').strip().lower() in {'1', 'true', 'yes'}
+                if summary['status'] == 'AMBER' and not confirm_amber:
+                    return JsonResponse({
+                        'success': False,
+                        'error': summary['summary'],
+                        'requires_confirmation': True,
+                        'validation': summary,
+                        'preserved': True,
+                    }, status=409)
+                _store_new_source_file(
+                    exam_type, filename, contents, request.user.id,
+                    expected_sha256=summary.get('sha256'),
+                )
+                return JsonResponse({
+                    'success': True,
+                    'data': exam_sources_metadata()[exam_type],
+                    'validation': summary,
+                })
             _delete_source(exam_type)
             return JsonResponse({'success': True, 'data': exam_sources_metadata()[exam_type]})
     except ExamTimetableError as exc:
@@ -478,6 +548,30 @@ def api_tenant_exam_timetable_pdf(request, exam_type, *args, **kwargs):
                 return _exam_pdf_diagnostic_response(
                     request, context, 'EXAM_PDF_INVALID_OUTPUT',
                     'The examination timetable could not be generated.', 500, exc,
+                )
+            try:
+                integrity_issues = list(validate_rendered_exam_pdf(timetable, pdf_bytes, cohort=cohort))
+                if isinstance(timetable, ExamGrid):
+                    integrity_issues.extend(
+                        validate_grid_against_source(
+                            workbook_bytes, timetable, cohort=timetable.cohort,
+                        )['issues']
+                    )
+            except Exception as exc:
+                return _exam_pdf_diagnostic_response(
+                    request, context, 'EXAM_PDF_INTEGRITY_CHECK_FAILED',
+                    'The examination timetable could not be verified.', 500, exc,
+                )
+            integrity_errors = [
+                issue for issue in integrity_issues if issue.get('severity') == 'error'
+            ]
+            if integrity_errors:
+                _exam_pdf_log_event(
+                    context, 'EXAM_PDF_INTEGRITY_FAILURE', status=500,
+                )
+                return _exam_pdf_diagnostic_response(
+                    request, context, 'EXAM_PDF_INTEGRITY_FAILED',
+                    'The examination timetable failed its completeness check and was not returned.', 500,
                 )
             _exam_pdf_set_stage(context, 'EXAM_PDF_CACHE')
             try:

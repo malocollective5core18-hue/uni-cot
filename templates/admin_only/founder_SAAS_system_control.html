@@ -1612,6 +1612,7 @@ body.fc-active {
               <p class="fc-pstep-body" data-exam-status="{{ source.type }}" role="status" aria-live="polite">
                 {% if source.has_file %}{{ source.filename }} · Version {{ source.version }} · Uploaded {{ source.uploaded_at }}{% else %}Not uploaded · Version {{ source.version }}{% endif %}
               </p>
+              <div data-exam-summary="{{ source.type }}" role="status" aria-live="polite" hidden style="margin-top:10px;padding:10px;border-radius:8px;border:1px solid var(--c-border);font-size:0.78rem;line-height:1.45"></div>
               <div class="fc-btn-row" style="margin-top:12px;align-items:center">
                 <input type="file" accept=".xlsx" data-exam-file="{{ source.type }}" aria-label="Choose {{ source.label }} Excel timetable">
                 <button class="btn btn-primary" type="button" data-exam-upload="{{ source.type }}">Upload / replace</button>
@@ -2814,6 +2815,56 @@ body.fc-active {
     if (window.confirm('Delete the shared timetable workbook?')) updateFounderTimetable('DELETE');
   });
 
+  function renderExamValidationSummary(card, validation) {
+    var panel = card.querySelector('[data-exam-summary]');
+    if (!panel) return;
+    if (!validation) {
+      panel.hidden = true;
+      panel.textContent = '';
+      return;
+    }
+    var status = validation.status || 'RED';
+    var palette = {
+      GREEN: ['#ecfdf5', '#047857'],
+      AMBER: ['#fffbeb', '#b45309'],
+      RED: ['#fef2f2', '#b91c1c']
+    }[status] || ['#f8fafc', '#334155'];
+    panel.style.background = palette[0];
+    panel.style.color = palette[1];
+    panel.style.borderColor = palette[1];
+    panel.textContent = '';
+    var heading = document.createElement('strong');
+    heading.textContent = validation.summary || (status + ' validation result');
+    panel.appendChild(heading);
+    var issues = Array.isArray(validation.issues) ? validation.issues : [];
+    if (issues.length) {
+      var list = document.createElement('ul');
+      list.style.margin = '6px 0 0 18px';
+      list.style.padding = '0';
+      issues.slice(0, 10).forEach(function(issue) {
+        var item = document.createElement('li');
+        var label = issue.severity === 'warning' ? 'Warning' : 'Error';
+        item.textContent = label + ': ' + (issue.message || issue.code || 'Validation issue');
+        list.appendChild(item);
+      });
+      if (issues.length > 10) {
+        var more = document.createElement('li');
+        more.textContent = '…and ' + (issues.length - 10) + ' more validation issue(s).';
+        list.appendChild(more);
+      }
+      panel.appendChild(list);
+    }
+    panel.hidden = false;
+  }
+
+  async function postFounderExamTimetable(type, method, body) {
+    var options = { method: method, headers: { 'X-CSRFToken': founderCsrf() } };
+    if (body) options.body = body;
+    var response = await fetch('/api/founder/exam-timetable-source/' + encodeURIComponent(type) + '/', options);
+    var payload = await response.json().catch(function() { return {}; });
+    return { response: response, payload: payload };
+  }
+
   async function updateFounderExamTimetable(type, method) {
     var card = document.querySelector('[data-exam-source-card="' + type + '"]');
     if (!card) return;
@@ -2827,17 +2878,45 @@ body.fc-active {
     uploadButton.disabled = true;
     deleteButton.disabled = true;
     try {
-      var options = { method: method, headers: { 'X-CSRFToken': founderCsrf() } };
-      if (method === 'POST') {
-        if (!fileInput.files[0]) throw new Error('Choose an .xlsx examination timetable first.');
-        var data = new FormData();
-        data.append('file', fileInput.files[0]);
-        options.body = data;
+      if (method === 'DELETE') {
+        var deleteResult = await postFounderExamTimetable(type, 'DELETE');
+        if (!deleteResult.response.ok || !deleteResult.payload.success) {
+          throw new Error(deleteResult.payload.error || 'Could not update this examination timetable.');
+        }
+        renderExamValidationSummary(card, null);
+        var deletedSource = deleteResult.payload.data;
+        status.textContent = 'Not uploaded · Version ' + deletedSource.version;
+        deleteButton.disabled = true;
+        if (window.TenantSync) window.TenantSync.publish('timetable-state');
+        return;
       }
-      var response = await fetch('/api/founder/exam-timetable-source/' + encodeURIComponent(type) + '/', options);
-      var payload = await response.json().catch(function() { return {}; });
-      if (!response.ok || !payload.success) throw new Error(payload.error || 'Could not update this examination timetable.');
-      var source = payload.data;
+      var selectedFile = fileInput.files[0];
+      if (!selectedFile) throw new Error('Choose an .xlsx examination timetable first.');
+      var previewBody = new FormData();
+      previewBody.append('file', selectedFile);
+      previewBody.append('preview', '1');
+      var previewResult = await postFounderExamTimetable(type, 'POST', previewBody);
+      var validation = previewResult.payload.validation || null;
+      if (validation) renderExamValidationSummary(card, validation);
+      if (!previewResult.response.ok || !previewResult.payload.success) {
+        throw new Error(previewResult.payload.error || 'Could not validate this examination timetable.');
+      }
+      var summaryText = validation && validation.summary ? validation.summary : 'Validation passed.';
+      var issueCount = validation && Array.isArray(validation.issues) ? validation.issues.length : 0;
+      if (!window.confirm('Pre-publish check: ' + summaryText + (issueCount ? '\n\nReview the ' + issueCount + ' reported item(s) before publishing.' : '') + '\n\nPublish this timetable and replace the current source?')) {
+        status.textContent = 'Upload cancelled. Previous timetable preserved.';
+        return;
+      }
+      var publishBody = new FormData();
+      publishBody.append('file', selectedFile);
+      publishBody.append('confirm_publish', '1');
+      if (validation && validation.status === 'AMBER') publishBody.append('confirm_amber', '1');
+      var publishResult = await postFounderExamTimetable(type, 'POST', publishBody);
+      if (publishResult.payload.validation) renderExamValidationSummary(card, publishResult.payload.validation);
+      if (!publishResult.response.ok || !publishResult.payload.success) {
+        throw new Error(publishResult.payload.error || 'Could not update this examination timetable.');
+      }
+      var source = publishResult.payload.data;
       status.textContent = source.has_file
         ? source.filename + ' · Version ' + source.version + ' · Uploaded ' + (source.uploaded_at || 'date unavailable')
         : 'Not uploaded · Version ' + source.version;
