@@ -1631,8 +1631,16 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
     def test_landing_cart_is_available_on_tenant_and_public_system_pages(self):
         source = (settings.BASE_DIR / 'templates' / 'system_index.html').read_text()
         self.assertIn('id="landing-cart-button"', source)
+        self.assertIn('class="fpc"', source)
+        self.assertIn('class="fpc__aura"', source)
+        self.assertNotIn('fpc__badge', source)
         self.assertIn("{% url 'api_public_landing_cart_button' %}", source)
         self.assertNotIn('{% if not is_tenant_system %}', source)
+
+        behavior = (settings.BASE_DIR / 'static/js/landing-cart.js').read_text()
+        self.assertIn("modes.push('shift','dash')", behavior)
+        self.assertIn("modes.push('charge')", behavior)
+        self.assertIn('el.dataset.ring', behavior)
 
     def test_founder_cart_controls_use_dashboard_switch_and_card_styles(self):
         source = (settings.BASE_DIR / 'templates' / 'admin_only/founder_SAAS_system_control.html').read_text()
