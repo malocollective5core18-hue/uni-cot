@@ -62,6 +62,34 @@ body.fc-active {
   -webkit-font-smoothing: antialiased;
   overflow-x: hidden;
 }
+.fc-cart-panel{margin:22px 0;padding:22px!important;border:1px solid rgba(79,142,247,.2);background:linear-gradient(145deg,rgba(15,31,57,.94),rgba(8,18,35,.96));box-shadow:0 14px 38px rgba(0,0,0,.22),inset 0 1px rgba(255,255,255,.035)}
+.fc-cart-panel .fc-pbox-header{align-items:center;gap:12px}
+.fc-cart-panel .fc-cart-intro{max-width:660px;margin:9px 0 18px;font-size:13px;line-height:1.55;color:var(--c-muted)}
+.fc-cart-grid{display:grid;grid-template-columns:minmax(0,1.6fr) repeat(2,minmax(190px,1fr));gap:12px}
+.fc-cart-card{min-width:0;padding:15px;border:1px solid var(--c-edge);border-radius:12px;background:rgba(255,255,255,.025)}
+.fc-cart-card-title{display:block;margin-bottom:5px;color:var(--c-text);font-size:13px;font-weight:600}
+.fc-cart-card-help{display:block;color:var(--c-ghost);font-size:11px;line-height:1.45}
+.fc-cart-url{width:100%;height:41px;margin-top:12px;padding:0 12px;border:1px solid rgba(140,170,220,.22);border-radius:9px;background:#081426;color:var(--c-text);font:500 13px var(--font-body);outline:none}
+.fc-cart-url:focus{border-color:var(--c-glow);box-shadow:0 0 0 3px rgba(34,211,238,.12)}
+.fc-cart-switch{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:32px;margin-top:12px;cursor:pointer}
+.fc-cart-switch input{position:absolute;width:1px;height:1px;opacity:0}
+.fc-cart-switch-track{position:relative;flex:0 0 40px;width:40px;height:23px;border:1px solid rgba(180,200,240,.32);border-radius:99px;background:#17243b;transition:background .18s,border-color .18s}
+.fc-cart-switch-track::after{content:'';position:absolute;top:3px;left:3px;width:15px;height:15px;border-radius:50%;background:#a7b5cc;transition:transform .18s,background .18s}
+.fc-cart-switch input:checked+.fc-cart-switch-track{border-color:#22d3ee;background:rgba(34,211,238,.25)}
+.fc-cart-switch input:checked+.fc-cart-switch-track::after{transform:translateX(17px);background:#67e8f9}
+.fc-cart-switch input:focus-visible+.fc-cart-switch-track{outline:2px solid #fff;outline-offset:3px}
+.fc-cart-effects{margin-top:14px;padding:14px;border:1px solid var(--c-edge);border-radius:12px;background:rgba(3,10,22,.24)}
+.fc-cart-effects legend{padding:0 7px;color:var(--c-text);font-size:12px;font-weight:600}
+.fc-cart-effects-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}
+.fc-cart-effect{min-width:0;padding:11px;border:1px solid var(--c-edge);border-radius:9px;background:rgba(255,255,255,.025)}
+.fc-cart-effect .fc-cart-card-title{font-size:11px;line-height:1.35}
+.fc-cart-footer{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-top:16px;padding-top:14px;border-top:1px solid var(--c-edge)}
+.fc-cart-save-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.fc-cart-feedback{font-size:12px;color:var(--c-muted)}
+.fc-cart-destination{margin-top:10px;color:var(--c-ghost);font-size:11px;overflow-wrap:anywhere}
+.fc-cart-destination strong{color:var(--c-muted);font-weight:500}
+@media(max-width:1100px){.fc-cart-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.fc-cart-url-card{grid-column:1/-1}.fc-cart-effects-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:600px){.fc-cart-panel{padding:16px!important}.fc-cart-grid,.fc-cart-effects-grid{grid-template-columns:1fr}.fc-cart-url-card{grid-column:auto}.fc-cart-footer{align-items:flex-start;flex-direction:column}.fc-cart-save-row{align-items:flex-start;flex-direction:column}}
 
 /* ═══════════════════════════════════════════
    SHELL
@@ -1625,23 +1653,38 @@ body.fc-active {
           </div>
         </section>
 
-        <section class="fc-priority-box" aria-labelledby="landing-cart-settings-title" style="margin:22px 0;padding:18px">
-          <div class="fc-pbox-header"><span class="chip chip-warn">Pro Button</span><span class="fc-pbox-title" id="landing-cart-settings-title">Landing page floating cart</span></div>
-          <p class="fc-pstep-body" style="margin:8px 0 14px">Manage the public landing page cart button and its visual effects.</p>
-          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;align-items:end">
-            <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="landingCartEnabled"> Show floating button on landing page</label>
-            <label for="landingCartUrl">Destination HTTPS URL<input id="landingCartUrl" type="url" inputmode="url" placeholder="https://example.com/store" autocomplete="url" style="display:block;width:100%;margin-top:5px;padding:9px;border-radius:8px"></label>
-            <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="landingCartEffectsEnabled"> Enable button effects</label>
+        <section class="fc-priority-box fc-cart-panel" aria-labelledby="landing-cart-settings-title">
+          <div class="fc-pbox-header"><span class="chip chip-warn">Pro Button</span><span class="fc-pbox-title" id="landing-cart-settings-title">Floating cart controls</span></div>
+          <p class="fc-cart-intro">Control the cart button shown on public and tenant landing pages. Changes are stored centrally and apply across workspaces.</p>
+          <div class="fc-cart-grid">
+            <div class="fc-cart-card fc-cart-url-card">
+              <label class="fc-cart-card-title" for="landingCartUrl">Destination URL</label>
+              <span class="fc-cart-card-help">Visitors open this HTTPS address when they select the cart button.</span>
+              <input class="fc-cart-url" id="landingCartUrl" type="url" inputmode="url" placeholder="https://example.com/store" autocomplete="url" aria-describedby="landingCartUrlHelp">
+              <span class="fc-cart-card-help" id="landingCartUrlHelp">Enter the full address, including https://.</span>
+            </div>
+            <div class="fc-cart-card">
+              <span class="fc-cart-card-title">Button visibility</span>
+              <span class="fc-cart-card-help">Show or hide it on landing pages.</span>
+              <label class="fc-cart-switch"><span class="fc-cart-card-title" style="margin:0">Show floating button</span><input type="checkbox" id="landingCartEnabled" aria-label="Show floating button on landing pages"><span class="fc-cart-switch-track" aria-hidden="true"></span></label>
+            </div>
+            <div class="fc-cart-card">
+              <span class="fc-cart-card-title">Motion and lighting</span>
+              <span class="fc-cart-card-help">Turn all automatic visual effects on or off.</span>
+              <label class="fc-cart-switch"><span class="fc-cart-card-title" style="margin:0">Enable effects</span><input type="checkbox" id="landingCartEffectsEnabled" aria-label="Enable floating button effects"><span class="fc-cart-switch-track" aria-hidden="true"></span></label>
+            </div>
           </div>
-          <fieldset style="margin-top:14px;padding:12px;border:1px solid var(--c-border);border-radius:10px"><legend>Individual effects</legend><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px">
-            <label><input type="checkbox" data-cart-effect="floating_movement"> Floating movement</label>
-            <label><input type="checkbox" data-cart-effect="auto_colour"> Automatic colour transformation</label>
-            <label><input type="checkbox" data-cart-effect="luminous_ring"> Luminous outer ring</label>
-            <label><input type="checkbox" data-cart-effect="hover_effects"> Hover effects</label>
-            <label><input type="checkbox" data-cart-effect="idle_animation"> Subtle idle animation</label>
+          <fieldset class="fc-cart-effects"><legend>Individual effects</legend><div class="fc-cart-effects-grid">
+            <div class="fc-cart-effect"><span class="fc-cart-card-title">Floating movement</span><label class="fc-cart-switch"><span class="fc-cart-card-help">Gentle vertical motion</span><input type="checkbox" data-cart-effect="floating_movement" aria-label="Floating movement"><span class="fc-cart-switch-track" aria-hidden="true"></span></label></div>
+            <div class="fc-cart-effect"><span class="fc-cart-card-title">Colour transformation</span><label class="fc-cart-switch"><span class="fc-cart-card-help">Rotating cyan and violet light</span><input type="checkbox" data-cart-effect="auto_colour" aria-label="Automatic colour transformation"><span class="fc-cart-switch-track" aria-hidden="true"></span></label></div>
+            <div class="fc-cart-effect"><span class="fc-cart-card-title">Luminous outer ring</span><label class="fc-cart-switch"><span class="fc-cart-card-help">Illuminated edge</span><input type="checkbox" data-cart-effect="luminous_ring" aria-label="Luminous outer ring"><span class="fc-cart-switch-track" aria-hidden="true"></span></label></div>
+            <div class="fc-cart-effect"><span class="fc-cart-card-title">Hover response</span><label class="fc-cart-switch"><span class="fc-cart-card-help">Lift on pointer hover</span><input type="checkbox" data-cart-effect="hover_effects" aria-label="Hover effects"><span class="fc-cart-switch-track" aria-hidden="true"></span></label></div>
+            <div class="fc-cart-effect"><span class="fc-cart-card-title">Idle animation</span><label class="fc-cart-switch"><span class="fc-cart-card-help">Subtle icon brightness</span><input type="checkbox" data-cart-effect="idle_animation" aria-label="Subtle idle animation"><span class="fc-cart-switch-track" aria-hidden="true"></span></label></div>
           </div></fieldset>
-          <div class="fc-btn-row" style="align-items:center;margin-top:14px"><button class="btn btn-primary" type="button" id="landingCartSave">Save Changes</button><span id="landingCartStatus" role="status" aria-live="polite">Loading saved configuration…</span></div>
-          <p id="landingCartCurrentDestination" class="fc-pstep-body" style="margin-top:8px"></p>
+          <div class="fc-cart-footer">
+            <div class="fc-cart-save-row"><button class="btn btn-primary" type="button" id="landingCartSave">Save Changes</button><span class="fc-cart-feedback" id="landingCartStatus" role="status" aria-live="polite">Loading saved configuration…</span></div>
+            <p class="fc-cart-destination" id="landingCartCurrentDestination"></p>
+          </div>
         </section>
 
         <!-- Metrics -->

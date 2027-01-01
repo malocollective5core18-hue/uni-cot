@@ -1628,6 +1628,21 @@ class CompanyShowcaseTemplateTests(TestCase):
 
 
 class TenantLivePollingTemplateTests(SimpleTestCase):
+    def test_landing_cart_is_available_on_tenant_and_public_system_pages(self):
+        source = (settings.BASE_DIR / 'templates' / 'system_index.html').read_text()
+        self.assertIn('id="landing-cart-button"', source)
+        self.assertIn("{% url 'api_public_landing_cart_button' %}", source)
+        self.assertNotIn('{% if not is_tenant_system %}', source)
+
+    def test_founder_cart_controls_use_dashboard_switch_and_card_styles(self):
+        source = (settings.BASE_DIR / 'templates' / 'admin_only/founder_SAAS_system_control.html').read_text()
+        panel = source[source.index('class="fc-priority-box fc-cart-panel"'):source.index('<!-- Metrics -->')]
+        self.assertIn('fc-cart-panel', panel)
+        self.assertIn('fc-cart-switch-track', panel)
+        self.assertIn('fc-cart-effects-grid', panel)
+        self.assertIn('id="landingCartSave"', panel)
+        self.assertIn('.fc-cart-panel', source)
+
     def test_slider_image_edits_do_not_require_a_replacement_upload(self):
         source = (settings.BASE_DIR / 'templates' / 'system_index.html').read_text()
         edit_flow = source[source.index('async function updateImage()'):source.index('function renderActiveImages()')]
