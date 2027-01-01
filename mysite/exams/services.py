@@ -22,6 +22,10 @@ from openpyxl.utils.cell import range_boundaries
 from .models import FounderExamTimetableSource
 
 
+EXAM_LABELS = dict(FounderExamTimetableSource.TYPE_CHOICES)
+EXAM_TYPES = frozenset(EXAM_LABELS)
+
+
 class ExamTimetableError(ValueError):
     """A safe, user-facing examination timetable validation error."""
 
@@ -818,7 +822,7 @@ def build_exam_pdf(records, cohort, exam_type, version):
     except ImportError as exc:
         raise RuntimeError('PDF generation is unavailable because ReportLab is not installed.') from exc
 
-    exam_labels = {'test1': 'Test 1', 'test2': 'Test 2', 'ue': 'UE'}
+    exam_label = EXAM_LABELS.get(exam_type, 'Examination')
     page_size = A4
     output = BytesIO()
     styles = getSampleStyleSheet()
@@ -829,12 +833,12 @@ def build_exam_pdf(records, cohort, exam_type, version):
     document = SimpleDocTemplate(
         output, pagesize=page_size, leftMargin=12 * mm, rightMargin=12 * mm,
         topMargin=14 * mm, bottomMargin=13 * mm,
-        title=f'{cohort} {exam_labels[exam_type]} examination timetable',
+        title=f'{cohort} {exam_label} examination timetable',
         author='UNI-COT',
     )
     story = [
         Paragraph('UNI-COT', ParagraphStyle('Brand', parent=title_style, fontSize=10, leading=12, textColor=colors.HexColor('#0f766e'))),
-        Paragraph(f'{exam_labels[exam_type]} Examination Timetable', title_style),
+        Paragraph(f'{exam_label} Examination Timetable', title_style),
         Paragraph(f'Cohort: {_escape_pdf(cohort)} &nbsp;&nbsp; | &nbsp;&nbsp; Source version: {version} &nbsp;&nbsp; | &nbsp;&nbsp; Generated: {timezone.localdate():%d %B %Y}', subtitle_style),
         Spacer(1, 7 * mm),
     ]
@@ -893,8 +897,7 @@ def build_exam_grid_pdf(timetable, exam_type, version):
     except ImportError as exc:
         raise RuntimeError('PDF generation is unavailable because ReportLab is not installed.') from exc
 
-    exam_labels = {'test1': 'Test 1', 'test2': 'Test 2', 'ue': 'UE'}
-    label = exam_labels.get(exam_type, 'Examination')
+    label = EXAM_LABELS.get(exam_type, 'Examination')
     visible_slots = tuple(range(len(timetable.time_slots)))
     cell_font_size = 6
     page_size = landscape(A4)
@@ -1036,7 +1039,10 @@ def _office_exam_heading(title, exam_type):
     if not institution:
         return source_title, ''
     test = re.search(r'\bTEST\s*(IV|III|II|I|\d+)\b', source_title, re.I)
-    exam_label = f'TEST {test.group(1).upper()}' if test else {'ue': 'UE'}.get(exam_type, 'EXAMINATION')
+    exam_label = f'TEST {test.group(1).upper()}' if test else {
+        'ue': 'UE',
+        'supplementary': EXAM_LABELS.get('supplementary', 'Supplementary'),
+    }.get(exam_type, 'EXAMINATION')
     semester_label = f'{semester.group(1).upper()} SEMESTER'
     academic_year = f'YEAR {year.group(1)}/{year.group(2)}'
     subtitle = f'{_escape_pdf(semester_label)} &nbsp;&nbsp;&nbsp; {_escape_pdf(exam_label)} &nbsp;&nbsp;&nbsp; {_escape_pdf(academic_year)}'
@@ -1833,7 +1839,7 @@ def validate_exam_workbook(file_bytes, exam_type='test1', *, render_pdf=True):
     actionable list of issues. It never depends solely on record counts.
     """
     issues = []
-    if exam_type not in {'test1', 'test2', 'ue', 'supplementary'}:
+    if exam_type not in EXAM_TYPES:
         exam_type = 'test1'
     sections = []
     parse_error = None

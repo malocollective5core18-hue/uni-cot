@@ -21,7 +21,7 @@ class ExamsConfig(AppConfig):
 
 def log_unhandled_exam_pdf_exception(sender, request, **kwargs):
     """Log the original exception for PDF requests that escape any middleware."""
-    if not re.search(r'/api/timetable/exam-pdf/(test1|test2|ue)/', request.path or ''):
+    if not re.search(r'/api/timetable/exam-pdf/(test1|test2|ue|supplementary)/', request.path or ''):
         return
 
     # Django's got_request_exception signal sends the request but omits the
@@ -33,7 +33,7 @@ def log_unhandled_exam_pdf_exception(sender, request, **kwargs):
 
     from exams.views import _exam_pdf_log_event, _exam_pdf_request_context
 
-    match = re.search(r'/api/timetable/exam-pdf/(test1|test2|ue)/', request.path or '')
+    match = re.search(r'/api/timetable/exam-pdf/(test1|test2|ue|supplementary)/', request.path or '')
     context = _exam_pdf_request_context(request, match.group(1))
     context['error_code'] = 'UNHANDLED_EXAM_PDF_SERVER_ERROR'
     _exam_pdf_log_event(context, 'EXAM_PDF_FAILURE', status=500, exception=exception)

@@ -403,6 +403,24 @@ class ExamWorkbookServiceTests(SimpleTestCase):
         self.assertTrue(pdf.startswith(b'%PDF-'))
         self.assertIn(b'/MediaBox [ 0 0 595.2756 841.8898 ]', pdf)
 
+    def test_supplementary_pdfs_use_the_supplementary_label(self):
+        record = ExamRecord(
+            exam_date=date(2026, 12, 1), day='Tuesday',
+            start_time=time(9), end_time=time(11), course_code='AEU 08101',
+            course_name='Automobile Design', venue='Hall A',
+        )
+        records_pdf = build_exam_pdf([record], 'BAE', 'supplementary', 2)
+        self.assertIn('Supplementary Examination Timetable', services._extract_pdf_text(records_pdf))
+        timetable = extract_exam_timetable(make_grid_workbook(), 'BAE')
+        grid_pdf = build_exam_grid_pdf(timetable, 'supplementary', 2)
+        self.assertIn('Supplementary', services._extract_pdf_text(grid_pdf))
+        title, subtitle = _office_exam_heading(
+            'NATIONAL INSTITUTE OF TRANSPORT FIRST SEMESTER TIMETABLE FOR ACADEMIC YEAR 2026/2027',
+            'supplementary',
+        )
+        self.assertEqual(title, 'NATIONAL INSTITUTE OF TRANSPORT')
+        self.assertIn('Supplementary', subtitle)
+
     def test_empty_record_list_cannot_generate_pdf(self):
         with self.assertRaisesRegex(ExamTimetableError, 'No examination records'):
             build_exam_pdf([], 'BAE', 'test1', 1)
@@ -924,7 +942,7 @@ class ExamApiTests(SimpleTestCase):
     def _source_metadata():
         metadata = {
             key: {'type': key, 'filename': None, 'version': 0, 'uploaded_at': None, 'has_file': False}
-            for key in ('test1', 'test2', 'ue')
+            for key, _label in FounderExamTimetableSource.TYPE_CHOICES
         }
         metadata['test1'].update(filename='test1.xlsx', version=1, has_file=True)
         return metadata
@@ -1021,6 +1039,55 @@ class ExamApiTests(SimpleTestCase):
         self.assertEqual(payload['request_id'], context['request_id'])
         self.assertEqual(payload['stage'], 'EXAM_PDF_TENANT_STATE')
         self.assertEqual(response['X-Exam-PDF-Request-ID'], context['request_id'])
+
+    def test_unhandled_exam_pdf_exception_preserves_supplementary_diagnostics(self):
+        from django.core.signals import got_request_exception
+        from mysite.exam_pdf_middleware import ExamPDFDiagnosticMiddleware
+
+        request = self.factory.get(
+            '/t/bcit/2/example-key/api/timetable/exam-pdf/supplementary/',
+            HTTP_X_CLIENT_REQUEST_ID='UNI-EXAM-CLIENT-75df96df-bf2b-49c5-a3c5-1243ba67c4d9',
+        )
+        middleware = ExamPDFDiagnosticMiddleware(lambda current_request: None)
+        middleware(request)
+        context = request._exam_pdf_diagnostic_context
+        self.assertEqual(context['exam_type'], 'supplementary')
+        context['stage'] = 'EXAM_PDF_TENANT_STATE'
+        try:
+            raise RuntimeError('secret signed-url=https://private.example/token')
+        except RuntimeError:
+            with self.assertLogs(views.pdf_logger, level='ERROR') as logs:
+                got_request_exception.send(sender=self.__class__, request=request)
+        self.assertIn(context['request_id'], logs.output[0])
+        self.assertIn('exam_type=supplementary', logs.output[0])
+        self.assertIn('stage=EXAM_PDF_TENANT_STATE', logs.output[0])
+        self.assertNotIn('private.example', logs.output[0])
+
+        response = views.exam_pdf_unhandled_server_error(request)
+        payload = json.loads(response.content)
+        self.assertEqual(payload['request_id'], context['request_id'])
+        self.assertEqual(payload['stage'], 'EXAM_PDF_TENANT_STATE')
+        self.assertEqual(response['X-Exam-PDF-Request-ID'], context['request_id'])
+
+    def test_supplementary_source_delete_endpoint_clears_source_metadata(self):
+        metadata = self._source_metadata()
+        metadata['supplementary'].update(version=1)
+        request = self.factory.delete('/api/founder/exam-timetable-source/supplementary/')
+        request.user = self.staff
+        request.tenant = self.public_tenant
+        with capture_queries() as queries, patch.object(
+            views, 'schema_context', return_value=nullcontext()
+        ), patch.object(views, '_delete_source') as delete_source, patch.object(
+            views, 'exam_sources_metadata', return_value=metadata
+        ):
+            response = views.api_founder_exam_timetable_source(request, 'supplementary')
+        self.assertEqual(len(queries), 0)
+        self.assertEqual(response.status_code, 200)
+        payload = json.loads(response.content)
+        self.assertTrue(payload['success'])
+        self.assertEqual(payload['data']['type'], 'supplementary')
+        self.assertFalse(payload['data']['has_file'])
+        delete_source.assert_called_once_with('supplementary')
 
     def test_pdf_download_response_preserves_attachment_headers_and_cache_policy(self):
         response = views._pdf_download_response(
@@ -1120,7 +1187,7 @@ class ExamApiTests(SimpleTestCase):
         )
         metadata = {
             key: {'type': key, 'filename': None, 'version': 0, 'uploaded_at': None, 'has_file': False}
-            for key in ('test1', 'test2', 'ue')
+            for key, _label in FounderExamTimetableSource.TYPE_CHOICES
         }
         metadata['test2'].update(filename='test2.xlsx', version=2, has_file=True)
         with patch.object(views, 'schema_context', return_value=nullcontext()), patch.object(
@@ -1140,7 +1207,7 @@ class ExamApiTests(SimpleTestCase):
         source = SimpleNamespace(type='test1', file=SimpleNamespace(name='safe.xlsx'))
         metadata = {
             key: {'type': key, 'filename': None, 'version': 0, 'uploaded_at': None, 'has_file': False}
-            for key in ('test1', 'test2', 'ue')
+            for key, _label in FounderExamTimetableSource.TYPE_CHOICES
         }
         metadata['test1'].update(filename='test1.xlsx', version=1, has_file=True)
         with capture_queries() as queries, patch.object(views, 'schema_context', return_value=nullcontext()), patch.object(
@@ -1184,12 +1251,12 @@ class ExamApiTests(SimpleTestCase):
         self.assertIn('BAE_TEST1_v3.pdf', response['Content-Disposition'])
         tenant_state_manager.filter.assert_called_once_with(pk=1)
 
-    def test_pdf_endpoint_returns_test2_and_ue_pdfs(self):
+    def test_pdf_endpoint_returns_test2_ue_and_supplementary_pdfs(self):
         workbook = make_exam_workbook([('Examinations', [
             ['Programme', 'Date', 'Time', 'Course Code', 'Course Name', 'Venue'],
             ['BAE (65)', '2026-12-01', '09:00 - 11:00', 'AEU 08101', 'Automobile Design', 'Hall A'],
         ])])
-        for exam_type in ('test2', 'ue'):
+        for exam_type in ('test2', 'ue', 'supplementary'):
             with self.subTest(exam_type=exam_type):
                 tenant_state_manager = Mock()
                 tenant_state_manager.filter.return_value.values.return_value.first.return_value = {
@@ -1349,8 +1416,19 @@ class ExamApiTests(SimpleTestCase):
                 SimpleNamespace(pk=1), 'tenant_a', 'BCIT (100)', 'test1',
                 SimpleNamespace(pk=3, version=5, file=source.file),
             ),
+            views._exam_pdf_cache_key(
+                SimpleNamespace(pk=1), 'tenant_a', 'BCIT (100)', 'supplementary', source,
+            ),
+            views._exam_pdf_cache_key(
+                SimpleNamespace(pk=1), 'tenant_a', 'BCIT (100)', 'supplementary',
+                SimpleNamespace(pk=3, version=5, file=source.file),
+            ),
+            views._exam_pdf_cache_key(
+                SimpleNamespace(pk=1), 'tenant_a', 'BCIT (100)', 'supplementary',
+                SimpleNamespace(pk=3, version=4, file=SimpleNamespace(name='replacement.xlsx')),
+            ),
         )
-        self.assertEqual(len(set((baseline, *variants))), 5)
+        self.assertEqual(len(set((baseline, *variants))), 8)
 
     def test_unexpected_response_construction_failure_gets_safe_json_and_traceback(self):
         workbook = make_exam_workbook([('Examinations', [
@@ -1592,6 +1670,167 @@ class ExamApiTests(SimpleTestCase):
         self.assertEqual(second['sha256'], first['sha256'])
         self.assertEqual(first['status'], 'GREEN')
 
+    def test_supplementary_upload_preview_returns_validation_without_publishing(self):
+        cache_store = {}
+        request = self._founder_upload_request('supplementary', make_grid_workbook(), preview='1')
+        with capture_queries() as queries, patch.object(
+            views, 'schema_context', return_value=nullcontext()
+        ), patch.object(
+            views, 'exam_sources_metadata', return_value=self._source_metadata()
+        ), patch.object(views, '_store_new_source_file') as store, patch.object(
+            views.cache, 'get', side_effect=lambda key: cache_store.get(key)
+        ), patch.object(
+            views.cache, 'set',
+            side_effect=lambda key, value, timeout=None: cache_store.__setitem__(key, value),
+        ):
+            response = views.api_founder_exam_timetable_source(request, 'supplementary')
+        self.assertEqual(len(queries), 0)
+        self.assertEqual(response.status_code, 200)
+        payload = json.loads(response.content)
+        self.assertTrue(payload['success'])
+        self.assertTrue(payload['preview'])
+        self.assertEqual(payload['validation']['status'], 'GREEN')
+        self.assertTrue(payload['validation']['sha256'])
+        self.assertEqual(payload['data']['type'], 'supplementary')
+        self.assertFalse(payload['data']['has_file'])
+        store.assert_not_called()
+        self.assertEqual(len(cache_store), 1)
+        self.assertTrue(next(iter(cache_store)).startswith('exam-upload-validation:v1:supplementary:'))
+
+    def test_supplementary_upload_publishes_metadata_and_preserves_other_sources(self):
+        workbook = make_grid_workbook(
+            cohort='BAE (65)', course='AEU 09999 Supplementary Paper',
+        )
+        digest = hashlib.sha256(workbook).hexdigest()
+        metadata = self._source_metadata()
+        metadata['supplementary'].update(
+            filename='supplementary.xlsx', version=1,
+            uploaded_at='2027-01-01T00:00:00+00:00', has_file=True,
+        )
+        cache_store = {}
+        request = self._founder_upload_request(
+            'supplementary', workbook, confirm_publish='1',
+        )
+        with patch.object(
+            views, 'schema_context', return_value=nullcontext()
+        ), patch.object(
+            views, 'exam_sources_metadata', return_value=metadata
+        ), patch.object(views, '_store_new_source_file') as store, patch.object(
+            views.cache, 'get', side_effect=lambda key: cache_store.get(key)
+        ), patch.object(
+            views.cache, 'set',
+            side_effect=lambda key, value, timeout=None: cache_store.__setitem__(key, value),
+        ):
+            response = views.api_founder_exam_timetable_source(request, 'supplementary')
+        self.assertEqual(response.status_code, 200)
+        payload = json.loads(response.content)
+        self.assertTrue(payload['success'])
+        self.assertEqual(payload['validation']['status'], 'GREEN')
+        self.assertEqual(payload['data']['type'], 'supplementary')
+        self.assertEqual(payload['data']['filename'], 'supplementary.xlsx')
+        self.assertEqual(payload['data']['version'], 1)
+        self.assertTrue(payload['data']['has_file'])
+        store.assert_called_once()
+        self.assertEqual(store.call_args.args[0], 'supplementary')
+        self.assertEqual(store.call_args.args[1], 'supplementary.xlsx')
+        self.assertEqual(store.call_args.args[2], workbook)
+        self.assertEqual(store.call_args.args[3], self.staff.id)
+        self.assertEqual(store.call_args.kwargs['expected_sha256'], digest)
+
+    def test_supplementary_amber_requires_confirmation_and_publishes_with_sha(self):
+        workbook = make_duplicate_warning_workbook()
+        digest = hashlib.sha256(workbook).hexdigest()
+        cache_store = {}
+        metadata = self._source_metadata()
+        metadata['supplementary'].update(
+            filename='supplementary.xlsx', version=2, has_file=True,
+        )
+        with patch.object(
+            views, 'schema_context', return_value=nullcontext()
+        ), patch.object(
+            views, 'exam_sources_metadata', return_value=metadata
+        ), patch.object(views, '_store_new_source_file') as store, patch.object(
+            views.cache, 'get', side_effect=lambda key: cache_store.get(key)
+        ), patch.object(
+            views.cache, 'set',
+            side_effect=lambda key, value, timeout=None: cache_store.__setitem__(key, value),
+        ):
+            first = views.api_founder_exam_timetable_source(
+                self._founder_upload_request('supplementary', workbook), 'supplementary',
+            )
+            self.assertEqual(first.status_code, 409)
+            first_payload = json.loads(first.content)
+            self.assertTrue(first_payload['requires_confirmation'])
+            self.assertTrue(first_payload['preserved'])
+            self.assertEqual(first_payload['validation']['status'], 'AMBER')
+            store.assert_not_called()
+
+            second = views.api_founder_exam_timetable_source(
+                self._founder_upload_request(
+                    'supplementary', workbook, confirm_amber='1',
+                ),
+                'supplementary',
+            )
+        self.assertEqual(second.status_code, 200)
+        second_payload = json.loads(second.content)
+        self.assertTrue(second_payload['success'])
+        self.assertEqual(second_payload['validation']['status'], 'AMBER')
+        self.assertEqual(second_payload['data']['type'], 'supplementary')
+        self.assertEqual(second_payload['data']['version'], 2)
+        store.assert_called_once()
+        self.assertEqual(store.call_args.args[0], 'supplementary')
+        self.assertEqual(store.call_args.kwargs['expected_sha256'], digest)
+
+    def test_supplementary_red_upload_is_rejected_and_preserves_current_source(self):
+        workbook = make_exam_workbook([('Sheet1', [['Notes'], ['Exam date TBD']])])
+        cache_store = {}
+        request = self._founder_upload_request('supplementary', workbook)
+        with patch.object(
+            views, 'schema_context', return_value=nullcontext()
+        ), patch.object(views, 'exam_sources_metadata') as metadata, patch.object(
+            views, '_store_new_source_file'
+        ) as store, patch.object(
+            views.cache, 'get', side_effect=lambda key: cache_store.get(key)
+        ), patch.object(
+            views.cache, 'set',
+            side_effect=lambda key, value, timeout=None: cache_store.__setitem__(key, value),
+        ):
+            response = views.api_founder_exam_timetable_source(request, 'supplementary')
+        self.assertEqual(response.status_code, 400)
+        payload = json.loads(response.content)
+        self.assertFalse(payload['success'])
+        self.assertTrue(payload['preserved'])
+        self.assertEqual(payload['validation']['status'], 'RED')
+        self.assertIn('UNSUPPORTED_LAYOUT', {issue['code'] for issue in payload['validation']['issues']})
+        store.assert_not_called()
+        metadata.assert_not_called()
+
+    def test_upload_validation_cache_isolated_by_exam_type(self):
+        digest_cache = {}
+        summary = {
+            'status': 'GREEN', 'summary': 'GREEN summary', 'issues': [], 'counts': {},
+            'fingerprint': 'abc', 'pdf_verified': True,
+        }
+        with patch.object(views, 'validate_exam_workbook', return_value=summary) as validator, patch.object(
+            views.cache, 'get', side_effect=lambda key: digest_cache.get(key)
+        ), patch.object(
+            views.cache, 'set',
+            side_effect=lambda key, value, timeout=None: digest_cache.__setitem__(key, value),
+        ):
+            supplementary = views._validate_workbook_for_upload(b'workbook-bytes', 'supplementary')
+            test1 = views._validate_workbook_for_upload(b'workbook-bytes', 'test1')
+        self.assertEqual(validator.call_count, 2)
+        self.assertEqual(supplementary['status'], 'GREEN')
+        self.assertEqual(test1['status'], 'GREEN')
+        digest = hashlib.sha256(b'workbook-bytes').hexdigest()
+        self.assertEqual(
+            set(digest_cache),
+            {
+                f'exam-upload-validation:v1:supplementary:{digest}',
+                f'exam-upload-validation:v1:test1:{digest}',
+            },
+        )
+
     def test_founder_template_contains_prepublish_validation_and_confirmation_gate(self):
         founder = (
             Path(settings.BASE_DIR) / 'templates' / 'admin_only' / 'founder_SAAS_system_control.html'
@@ -1604,6 +1843,9 @@ class ExamApiTests(SimpleTestCase):
         self.assertIn('AMBER:', founder)
         self.assertIn('RED:', founder)
         self.assertIn('Publish this timetable and replace the current source?', founder)
+        self.assertIn('grid-template-columns:repeat(4,minmax(0,1fr))', founder)
+        self.assertIn('.fc-exam-source-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }', founder)
+        self.assertIn('.fc-exam-source-grid { grid-template-columns: 1fr !important; }', founder)
 
     def test_tenant_pdf_integrity_failure_blocks_download_and_cache(self):
         workbook = make_grid_workbook()
@@ -1787,3 +2029,133 @@ class ExamUploadTransactionTests(TestCase):
         self.assertEqual(current.version, 3)
         self.assertFalse(self.storage.exists(unreadable.saved[0]))
         self.assertTrue(self.storage.exists(self.old_name))
+
+
+class ExamSourceLifecycleTests(TestCase):
+    def setUp(self):
+        self.tempdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tempdir.cleanup)
+        self.storage = FileSystemStorage(location=self.tempdir.name)
+        self.field = FounderExamTimetableSource._meta.get_field('file')
+        storage_patch = patch.object(self.field, 'storage', self.storage)
+        storage_patch.start()
+        self.addCleanup(storage_patch.stop)
+        with schema_context('public'):
+            FounderExamTimetableSource.objects.all().delete()
+
+    def test_all_four_source_types_support_upload_replace_versioning_and_deletion(self):
+        choices = tuple(FounderExamTimetableSource.TYPE_CHOICES)
+        self.assertEqual(
+            [(key, label) for key, label in choices],
+            [('test1', 'Test 1'), ('test2', 'Test 2'), ('ue', 'UE'), ('supplementary', 'Supplementary')],
+        )
+        initial = services.exam_sources_metadata()
+        self.assertEqual(tuple(initial), tuple(key for key, _label in choices))
+        for source_type, _label in choices:
+            self.assertFalse(initial[source_type]['has_file'])
+            self.assertIsNone(initial[source_type]['filename'])
+            self.assertEqual(initial[source_type]['version'], 0)
+
+        for source_type, _label in choices:
+            with self.subTest(source_type=source_type):
+                first_bytes = f'{source_type} first workbook'.encode('utf-8')
+                with schema_context('public'), self.captureOnCommitCallbacks(execute=True):
+                    first = views._store_new_source_file(
+                        source_type, f'{source_type}-first.xlsx', first_bytes, 7,
+                        expected_sha256=hashlib.sha256(first_bytes).hexdigest(),
+                    )
+                first.refresh_from_db()
+                first_name = first.file.name
+                self.assertEqual(first.version, 1)
+                self.assertEqual(first.original_filename, f'{source_type}-first.xlsx')
+                self.assertEqual(first.uploaded_by_id, 7)
+                self.assertTrue(self.storage.exists(first_name))
+
+                mid = services.exam_sources_metadata()[source_type]
+                self.assertTrue(mid['has_file'])
+                self.assertEqual(mid['filename'], f'{source_type}-first.xlsx')
+                self.assertEqual(mid['version'], 1)
+
+                second_bytes = f'{source_type} replacement workbook'.encode('utf-8')
+                with schema_context('public'), self.captureOnCommitCallbacks(execute=True):
+                    second = views._store_new_source_file(
+                        source_type, f'{source_type}-replacement.xlsx', second_bytes, 8,
+                        expected_sha256=hashlib.sha256(second_bytes).hexdigest(),
+                    )
+                second.refresh_from_db()
+                second_name = second.file.name
+                self.assertEqual(second.version, 2)
+                self.assertEqual(second.original_filename, f'{source_type}-replacement.xlsx')
+                self.assertEqual(second.uploaded_by_id, 8)
+                self.assertNotEqual(second_name, first_name)
+                self.assertFalse(self.storage.exists(first_name))
+                self.assertTrue(self.storage.exists(second_name))
+                with self.storage.open(second_name, 'rb') as stored:
+                    self.assertEqual(stored.read(), second_bytes)
+
+                after_replace = services.exam_sources_metadata()[source_type]
+                self.assertTrue(after_replace['has_file'])
+                self.assertEqual(after_replace['filename'], f'{source_type}-replacement.xlsx')
+                self.assertEqual(after_replace['version'], 2)
+
+                with schema_context('public'), self.captureOnCommitCallbacks(execute=True):
+                    deleted = views._delete_source(source_type)
+                deleted.refresh_from_db()
+                self.assertEqual(str(deleted.file or ''), '')
+                self.assertEqual(deleted.original_filename, '')
+                self.assertIsNone(deleted.uploaded_by_id)
+                self.assertEqual(deleted.version, 3)
+                self.assertFalse(self.storage.exists(second_name))
+                after_delete = services.exam_sources_metadata()[source_type]
+                self.assertFalse(after_delete['has_file'])
+                self.assertIsNone(after_delete['filename'])
+                self.assertEqual(after_delete['version'], 3)
+
+    def test_supplementary_replacement_failure_rolls_back_and_preserves_previous(self):
+        old_bytes = b'old supplementary workbook'
+        new_bytes = b'new supplementary workbook'
+        old_name = self.storage.save(
+            'system/exam_timetables/supplementary-old.xlsx', ContentFile(old_bytes),
+        )
+        with schema_context('public'):
+            FounderExamTimetableSource.objects.create(
+                type='supplementary', file=old_name,
+                original_filename='supplementary-old.xlsx',
+                version=4, uploaded_by_id=5,
+            )
+
+        class CorruptStorage:
+            def __init__(self, inner):
+                self.inner = inner
+                self.saved = []
+
+            def save(self, name, content, *args, **kwargs):
+                saved = self.inner.save(name, content, *args, **kwargs)
+                self.saved.append(saved)
+                return saved
+
+            def open(self, name, mode='rb'):
+                return BytesIO(b'tampered supplementary workbook')
+
+            def delete(self, name):
+                return self.inner.delete(name)
+
+        corrupt = CorruptStorage(self.storage)
+        with patch.object(self.field, 'storage', corrupt), schema_context('public'):
+            with self.assertRaisesRegex(ExamTimetableError, 'failed its integrity check'):
+                views._store_new_source_file(
+                    'supplementary', 'supplementary-new.xlsx', new_bytes, 9,
+                    expected_sha256=hashlib.sha256(new_bytes).hexdigest(),
+                )
+            current = FounderExamTimetableSource.objects.get(type='supplementary')
+        self.assertEqual(current.file.name, old_name)
+        self.assertEqual(current.version, 4)
+        self.assertEqual(current.original_filename, 'supplementary-old.xlsx')
+        self.assertEqual(len(corrupt.saved), 1)
+        self.assertFalse(self.storage.exists(corrupt.saved[0]))
+        with self.storage.open(old_name, 'rb') as old_file:
+            self.assertEqual(old_file.read(), old_bytes)
+        metadata = services.exam_sources_metadata()['supplementary']
+        self.assertTrue(metadata['has_file'])
+        self.assertEqual(metadata['filename'], 'supplementary-old.xlsx')
+        self.assertEqual(metadata['version'], 4)

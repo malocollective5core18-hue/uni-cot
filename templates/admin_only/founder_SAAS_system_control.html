@@ -1605,7 +1605,7 @@ body.fc-active {
 
         <section aria-labelledby="exam-timetable-title" style="margin:22px 0">
           <div class="fc-pbox-header" style="margin-bottom:12px"><span class="chip chip-warn">Examinations</span><span class="fc-pbox-title" id="exam-timetable-title">Shared examination timetables</span></div>
-          <div class="fc-exam-source-grid" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px">
+          <div class="fc-exam-source-grid" style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px">
             {% for source in founder_exam_sources %}
             <section class="fc-priority-box" data-exam-source-card="{{ source.type }}" style="min-width:0;padding:18px">
               <h3 style="font-size:1rem;color:var(--c-text);margin-bottom:8px">{{ source.label }} Timetable</h3>

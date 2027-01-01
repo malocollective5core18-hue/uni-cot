@@ -40,6 +40,7 @@ from core.migration_recovery import (
 from core.models import ExternalTable, ExternalTableRecord, FounderTimetableSource, Property, SystemSetting, TenantTimetableState, User, UserGroup, UserGroupMember
 from core.storage import PrivateWorkbookCloudinaryStorage
 from customers.models import CRTenant, TenantDashboardMetric
+from exams.models import FounderExamTimetableSource
 from service.models import OwnerUser
 from mysite.mysite.rate_limit import client_ip, is_rate_limited
 from mysite.tests.helpers import CacheIsolationMixin
@@ -2634,7 +2635,7 @@ class MockTimetableStateApiTests(SimpleTestCase):
     def _exam_sources(self):
         return {
             key: {'type': key, 'filename': None, 'version': 0, 'uploaded_at': None, 'has_file': False}
-            for key in ('test1', 'test2', 'ue')
+            for key, _label in FounderExamTimetableSource.TYPE_CHOICES
         }
 
     def test_mock_based_reader_put_is_rejected(self):
@@ -2740,6 +2741,49 @@ class MockTimetableStateApiTests(SimpleTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertNotIn('url', json.loads(response.content)['source'])
 
+    def test_mock_based_reader_get_exposes_supplementary_metadata_and_versioned_etag(self):
+        sources = self._exam_sources()
+        first_request = RequestFactory().get('/api/timetable/state/')
+        first_request.tenant = None
+        first_request.session = {}
+        with patch.object(views, 'schema_context', return_value=nullcontext()), patch.object(
+            views, '_founder_timetable_source_payload', return_value=None
+        ), patch('exams.services.exam_sources_metadata', return_value=sources):
+            first = views.api_timetable_state(first_request)
+        first_payload = json.loads(first.content)
+        self.assertEqual(
+            set(first_payload['exam_sources']),
+            {'test1', 'test2', 'ue', 'supplementary'},
+        )
+        supplementary = first_payload['exam_sources']['supplementary']
+        self.assertFalse(supplementary['has_file'])
+        self.assertIsNone(supplementary['filename'])
+        self.assertEqual(supplementary['version'], 0)
+
+        sources['supplementary'].update(
+            filename='supplementary.xlsx', version=2,
+            uploaded_at='2027-01-01T00:00:00+00:00', has_file=True,
+        )
+        second_request = RequestFactory().get('/api/timetable/state/')
+        second_request.tenant = None
+        second_request.session = {}
+        with patch.object(views, 'schema_context', return_value=nullcontext()), patch.object(
+            views, '_founder_timetable_source_payload', return_value=None
+        ), patch('exams.services.exam_sources_metadata', return_value=sources):
+            second = views.api_timetable_state(second_request)
+        second_payload = json.loads(second.content)
+        self.assertEqual(
+            second_payload['exam_sources']['supplementary'],
+            {
+                'type': 'supplementary',
+                'filename': 'supplementary.xlsx',
+                'version': 2,
+                'uploaded_at': '2027-01-01T00:00:00+00:00',
+                'has_file': True,
+            },
+        )
+        self.assertNotEqual(first['ETag'], second['ETag'])
+
     def test_tenant_owner_gets_same_origin_workbook_endpoint_not_cloudinary_url(self):
         manager = Mock()
         manager.filter.return_value.first.return_value = None
@@ -2765,7 +2809,7 @@ class TenantTimetableSourceFileAccessTests(SimpleTestCase):
     def _exam_sources(self):
         return {
             key: {'type': key, 'filename': None, 'version': 0, 'uploaded_at': None, 'has_file': False}
-            for key in ('test1', 'test2', 'ue')
+            for key, _label in FounderExamTimetableSource.TYPE_CHOICES
         }
 
     def test_only_the_current_tenant_owner_can_download_the_shared_workbook(self):
@@ -3119,6 +3163,96 @@ class FounderDashboardQueryTests(CacheIsolationMixin, TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, owner.email)
+
+    def test_dashboard_renders_four_exam_source_upload_cards_including_supplementary(self):
+        founder = get_user_model().objects.create_user(
+            username="founder-exam-cards",
+            email="founder-exam-cards@example.com",
+            password="secret123",
+            is_staff=True,
+        )
+        with schema_context('public'):
+            FounderExamTimetableSource.objects.create(
+                type='supplementary',
+                file='',
+                original_filename='',
+                version=2,
+                uploaded_by_id=None,
+            )
+        self.client.force_login(founder)
+        with self.assertNumQueries(24):
+            response = self.client.get(reverse("founder_saas_system_control"))
+
+        self.assertEqual(response.status_code, 200)
+        sources = response.context['founder_exam_sources']
+        self.assertEqual(
+            [(source['type'], source['label']) for source in sources],
+            [
+                ('test1', 'Test 1'),
+                ('test2', 'Test 2'),
+                ('ue', 'UE'),
+                ('supplementary', 'Supplementary'),
+            ],
+        )
+        supplementary = sources[-1]
+        self.assertFalse(supplementary['has_file'])
+        self.assertIsNone(supplementary['filename'])
+        self.assertEqual(supplementary['version'], 2)
+        for source_type in ('test1', 'test2', 'ue', 'supplementary'):
+            self.assertContains(response, f'data-exam-source-card="{source_type}"', count=1)
+            self.assertContains(response, f'data-exam-status="{source_type}"', count=1)
+            self.assertContains(response, f'data-exam-summary="{source_type}"', count=1)
+            self.assertContains(response, f'data-exam-file="{source_type}"', count=1)
+            self.assertContains(response, f'data-exam-upload="{source_type}"', count=1)
+            self.assertContains(response, f'data-exam-delete="{source_type}"', count=1)
+        for label in ('Test 1 Timetable', 'Test 2 Timetable', 'UE Timetable', 'Supplementary Timetable'):
+            self.assertContains(response, label, count=1)
+        self.assertContains(response, 'Not uploaded · Version 2')
+        self.assertContains(response, 'Not uploaded · Version 0')
+        self.assertContains(response, 'grid-template-columns:repeat(4,minmax(0,1fr))')
+        self.assertContains(
+            response,
+            '.fc-exam-source-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }',
+        )
+        self.assertContains(
+            response,
+            '.fc-exam-source-grid { grid-template-columns: 1fr !important; }',
+        )
+
+    def test_dashboard_source_failure_falls_back_to_all_four_exam_source_cards(self):
+        founder = get_user_model().objects.create_user(
+            username="founder-exam-fallback",
+            email="founder-exam-fallback@example.com",
+            password="secret123",
+            is_staff=True,
+        )
+        self.client.force_login(founder)
+        with patch.object(
+            views, '_founder_timetable_source_payload',
+            side_effect=DatabaseError('simulated public source lookup failure'),
+        ):
+            with self.assertNumQueries(20):
+                response = self.client.get(reverse("founder_saas_system_control"))
+
+        self.assertEqual(response.status_code, 200)
+        sources = response.context['founder_exam_sources']
+        self.assertEqual(
+            [(source['type'], source['label']) for source in sources],
+            [
+                ('test1', 'Test 1'),
+                ('test2', 'Test 2'),
+                ('ue', 'UE'),
+                ('supplementary', 'Supplementary'),
+            ],
+        )
+        for source in sources:
+            self.assertFalse(source['has_file'])
+            self.assertIsNone(source['filename'])
+            self.assertIsNone(source['uploaded_at'])
+            self.assertEqual(source['version'], 0)
+        self.assertContains(response, 'Supplementary Timetable', count=1)
+        self.assertContains(response, 'data-exam-source-card="supplementary"', count=1)
+        self.assertContains(response, 'Not uploaded · Version 0', count=4)
 
     def test_founder_can_reset_tenant_owner_password(self):
         founder = get_user_model().objects.create_user(
@@ -3836,6 +3970,58 @@ class TenantSystemIsolationTests(CacheIsolationMixin, TestCase):
         self.assertEqual(persisted.revision, 2)
         self.assertEqual(persisted.state['schedules'][0]['status'], 'HAKIPO')
         self.assertEqual(persisted.state['schedules'][0]['venue'], 'Room 2')
+
+    def test_student_timetable_metadata_exposes_supplementary_and_etag_version(self):
+        with schema_context('public'):
+            FounderExamTimetableSource.objects.create(
+                type='supplementary', file='', original_filename='',
+                version=1, uploaded_by_id=None,
+            )
+        request = RequestFactory().get('/api/timetable/state/')
+        request.tenant = self.tenant
+        request.session = {
+            'service_user': {
+                'user_type': 'member', 'member_id': 1,
+                'owner_id': self.owner.id,
+            },
+        }
+        with schema_context(self.tenant.schema_name):
+            with self.assertNumQueries(6):
+                first = views.api_timetable_state(request)
+        first_payload = json.loads(first.content)
+        self.assertEqual(
+            set(first_payload['exam_sources']),
+            {'test1', 'test2', 'ue', 'supplementary'},
+        )
+        self.assertEqual(
+            first_payload['exam_sources']['supplementary'],
+            {
+                'type': 'supplementary',
+                'filename': None,
+                'version': 1,
+                'uploaded_at': first_payload['exam_sources']['supplementary']['uploaded_at'],
+                'has_file': False,
+            },
+        )
+        with schema_context('public'):
+            FounderExamTimetableSource.objects.filter(type='supplementary').update(
+                file='system/exam_timetables/supplementary.xlsx',
+                original_filename='supplementary.xlsx',
+                version=2,
+            )
+        second_request = RequestFactory().get('/api/timetable/state/')
+        second_request.tenant = self.tenant
+        second_request.session = request.session
+        with schema_context(self.tenant.schema_name):
+            with self.assertNumQueries(6):
+                second = views.api_timetable_state(second_request)
+        second_payload = json.loads(second.content)
+        supplementary = second_payload['exam_sources']['supplementary']
+        self.assertTrue(supplementary['has_file'])
+        self.assertEqual(supplementary['filename'], 'supplementary.xlsx')
+        self.assertEqual(supplementary['version'], 2)
+        self.assertNotEqual(first['ETag'], second['ETag'])
+        self.assertNotIn('url', second_payload['source'] if second_payload['source'] else {})
 
     def test_tenant_timetable_is_hidden_until_source_and_owner_publish(self):
         request = RequestFactory().get('/api/timetable/state/')

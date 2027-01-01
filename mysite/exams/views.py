@@ -410,7 +410,7 @@ def _exam_pdf_cache_key(tenant, schema_name, cohort, exam_type, source):
 
 def exam_pdf_unhandled_server_error(request):
     """Return a correlated JSON fallback; the exception signal logs the original error."""
-    match = re.search(r'/api/timetable/exam-pdf/(test1|test2|ue)/', request.path or '')
+    match = re.search(r'/api/timetable/exam-pdf/(test1|test2|ue|supplementary)/', request.path or '')
     context = _exam_pdf_request_context(request, match.group(1) if match else 'unknown')
     return _exam_pdf_diagnostic_response(
         request, context, 'UNHANDLED_EXAM_PDF_SERVER_ERROR',
