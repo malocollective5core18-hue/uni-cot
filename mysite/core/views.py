@@ -3881,7 +3881,15 @@ def api_public_landing_cart_button(request, *args, **kwargs):
     """Public read-only landing cart button config. No secrets, no auth."""
     try:
         config = _load_landing_cart_button_config()
-        return JsonResponse({'success': True, 'data': config})
+        canonical = json.dumps(config, separators=(',', ':'), sort_keys=True).encode('utf-8')
+        etag = '"cart-' + sha256(canonical).hexdigest() + '"'
+        if request.headers.get('If-None-Match') == etag:
+            response = HttpResponseNotModified()
+        else:
+            response = JsonResponse({'success': True, 'data': config})
+        response['ETag'] = etag
+        response['Cache-Control'] = 'no-cache'
+        return response
     except Exception:
         logger.exception('api_public_landing_cart_button error')
         return JsonResponse({'success': True, 'data': _default_landing_cart_button_config()})

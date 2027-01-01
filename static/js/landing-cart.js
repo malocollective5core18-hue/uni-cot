@@ -2,6 +2,7 @@
   'use strict';
   var button=document.getElementById('landing-cart-button');
   if(!button)return;
+  var cartInstance=null,appliedSignature='';
 
   function start(config){
     if(!config||config.enabled!==true||!/^https:\/\//i.test(config.destination_url||''))return;
@@ -114,11 +115,36 @@
     return{setTheme:setTheme,play:play,destroy:function(){clearTimeout(timer);stop();controller.abort()}};
   };
 
-  fetch(button.dataset.configUrl,{credentials:'same-origin',headers:{Accept:'application/json'}})
-    .then(function(response){if(!response.ok)throw new Error('Cart configuration unavailable');return response.json()})
-    .then(function(payload){
-      if(!payload||payload.success!==true)return;
-      start(payload.data);
-    })
-    .catch(function(){button.hidden=true});
+  function applyPayload(payload){
+    if(!payload||payload.success!==true||!payload.data)return;
+    var config=payload.data,signature=JSON.stringify(config);
+    if(signature===appliedSignature)return;
+    appliedSignature=signature;
+    if(cartInstance){cartInstance.destroy();cartInstance=null}
+    if(config.enabled!==true||!/^https:\/\//i.test(config.destination_url||'')){
+      button.hidden=true;
+      button.removeAttribute('href');
+      return;
+    }
+    cartInstance=start(config);
+  }
+  function requestConfig(){
+    fetch(button.dataset.configUrl,{credentials:'same-origin',headers:{Accept:'application/json'}})
+      .then(function(response){if(!response.ok)throw new Error('Cart configuration unavailable');return response.json()})
+      .then(applyPayload)
+      .catch(function(){/* retain the last valid state if live refresh fails */});
+  }
+
+  requestConfig();
+  if(window.TenantLive){
+    window.TenantLive.register({
+      resource:'landing-cart-button',
+      url:button.dataset.configUrl,
+      minMs:5000,
+      onData:applyPayload,
+      onError:function(){/* the last valid button state stays usable during a transient outage */}
+    });
+  }else{
+    window.setInterval(requestConfig,5000);
+  }
 })();

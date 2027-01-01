@@ -1641,6 +1641,10 @@ class TenantLivePollingTemplateTests(SimpleTestCase):
         self.assertIn("modes.push('shift','dash')", behavior)
         self.assertIn("modes.push('charge')", behavior)
         self.assertIn('el.dataset.ring', behavior)
+        self.assertIn("resource:'landing-cart-button'", behavior)
+        self.assertIn('minMs:5000', behavior)
+        founder = (settings.BASE_DIR / 'templates/admin_only/founder_SAAS_system_control.html').read_text()
+        self.assertIn("TenantSync.publish('landing-cart-button')", founder)
 
     def test_founder_cart_controls_use_dashboard_switch_and_card_styles(self):
         source = (settings.BASE_DIR / 'templates' / 'admin_only/founder_SAAS_system_control.html').read_text()
@@ -3470,6 +3474,18 @@ class LandingCartButtonConfigTests(CacheIsolationMixin, TestCase):
             response = views.api_public_landing_cart_button(request)
         self.assertEqual(response.status_code, 200)
         self.assertFalse(json.loads(response.content)['data']['enabled'])
+        self.assertTrue(response['ETag'])
+
+    def test_public_config_etag_returns_not_modified_when_settings_are_unchanged(self):
+        request = self.factory.get('/api/public-landing-cart-button/')
+        request.tenant = SimpleNamespace(schema_name='public')
+        first = views.api_public_landing_cart_button(request)
+        request = self.factory.get('/api/public-landing-cart-button/', HTTP_IF_NONE_MATCH=first['ETag'])
+        request.tenant = SimpleNamespace(schema_name='tenant_example')
+        with assert_application_queries(self, application_queries=1, schema_switches=2):
+            second = views.api_public_landing_cart_button(request)
+        self.assertEqual(second.status_code, 304)
+        self.assertEqual(second['ETag'], first['ETag'])
 
     def test_founder_save_persists_configuration_with_bounded_queries(self):
         request = self.factory.put('/api/founder/landing-cart-button/', data=json.dumps({

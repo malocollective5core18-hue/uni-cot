@@ -2431,6 +2431,7 @@ body.fc-active {
 {% endblock %}
 
 {% block extra_js %}
+<script src="{% static 'js/tenant-sync.js' %}" defer></script>
 <script src="{% static 'vendor/xlsx.full.min.js' %}"></script>
 <script>
 (function() {
@@ -3023,7 +3024,7 @@ body.fc-active {
     var effects={};effectInputs.forEach(function(i){effects[i.dataset.cartEffect]=i.checked});
     fetch(api,{method:'PUT',credentials:'same-origin',headers:{'Content-Type':'application/json','Accept':'application/json','X-CSRFToken':csrf()},body:JSON.stringify({enabled:enabled.checked,destination_url:destination,effects_enabled:globalEffects.checked,effects:effects})})
       .then(function(r){return r.json().then(function(p){if(!r.ok||!p.success)throw new Error(p.error||'Could not save settings');return p.data})})
-      .then(function(c){show(c);status.textContent='Settings saved successfully.'})
+      .then(function(c){show(c);status.textContent='Settings saved successfully.';if(window.TenantSync)window.TenantSync.publish('landing-cart-button')})
       .catch(function(e){status.textContent=e.message||'Could not save settings.'})
       .finally(function(){save.disabled=false});
   });
